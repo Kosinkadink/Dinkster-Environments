@@ -200,10 +200,6 @@ def base_unchanged(
             if target["cuda"]
             else None
         )
-        or any(
-            previous.get(key) != target.get(key)
-            for key in ("amd", "intel", "displayName")
-        )
     ):
         return False
     environment = target_environment(base["python"], target)
@@ -541,11 +537,7 @@ def labelled_manifest(
         },
         label=(
             f"{built_at[:10]}-py{manifest['python']}-torch{version.base_version}"
-            + (
-                f"-{version.local}"
-                if any(manifest.get(vendor) for vendor in ("nvidia", "amd", "intel"))
-                else ""
-            )
+            + (f"-{version.local}" if manifest["nvidia"] else "")
             + f"-{manifest['id'][7:15]}"
         ),
     )
@@ -770,7 +762,7 @@ def base_release_name(tag: str, variant: str) -> str | None:
     name = tag.removeprefix(prefix)
     if re.fullmatch(
         r"(?:[0-9a-f]{64}|[0-9]{4}-[0-9]{2}-[0-9]{2}-py[0-9][A-Za-z0-9.]*"
-        r"-torch[0-9][A-Za-z0-9.]*(?:-cu[0-9]+|-rocm[0-9.]+|-xpu)?-[0-9a-f]{8})",
+        r"-torch[0-9][A-Za-z0-9.]*(?:-cu[0-9]+)?-[0-9a-f]{8})",
         name,
     ):
         return name

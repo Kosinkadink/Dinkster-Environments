@@ -102,6 +102,14 @@ sha256 = "1ed367cf6fcaeb183ac2cb930605320c6486888881b7d523c998f521f328f027"
 build-constraints = ["setuptools==82.0.0"]
 environment = { SOURCE_DATE_EPOCH = "315532800", ROCM_SDK_TARGET_FAMILY = "gfx1010" }
 
+[variants.win-intel]
+os = "windows"
+torch-index = "https://download.pytorch.org/whl/xpu"
+torch-backend = "xpu"
+cuda = ""
+displayName = "Intel graphics"
+intel = { minimumDriver = "32.0.101.8801" }
+
 [variants.linux-cpu]
 os = "linux"
 torch-index = "https://download.pytorch.org/whl/cpu"

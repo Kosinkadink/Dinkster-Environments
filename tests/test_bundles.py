@@ -289,6 +289,7 @@ def test_identity_ignores_engine_only_changes_but_tracks_payload(
     config: dict, lock: dict
 ) -> None:
     original = plan(config, "linux-cpu", lock, 11)
+    original_lock = copy.deepcopy(lock)
     lock["package"].append(package("engine-only", "1.0", "https://pypi.org", []))
     assert plan(config, "linux-cpu", lock, 11)["id"] == original["id"]
     lock["package"][0]["wheels"][1]["hash"] = "sha256:" + "a" * 64
@@ -313,6 +314,22 @@ def test_identity_ignores_engine_only_changes_but_tracks_payload(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
     ).hexdigest()
     assert original["id"] == "sha256:" + expected
+    config["variants"]["linux-cpu"].update(
+        intel={"minimumDriver": "1.2.3"}, displayName="Intel graphics"
+    )
+    graphics = plan(config, "linux-cpu", original_lock, 11)
+    payload.update(intel={"minimumDriver": "1.2.3"}, displayName="Intel graphics")
+    assert (
+        graphics["id"]
+        == "sha256:"
+        + hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+        ).hexdigest()
+    )
+    assert base_unchanged(config, "linux-cpu", original_lock, 11, graphics)
+    config["variants"]["linux-cpu"]["intel"] = {"minimumDriver": "1.2.4"}
+    assert not base_unchanged(config, "linux-cpu", original_lock, 11, graphics)
+    assert plan(config, "linux-cpu", original_lock, 11)["id"] != graphics["id"]
     original["archive"]["parts"] = [
         {"filename": "base.tar.zst.001", "sha256": "b" * 64, "size": 99}
     ]

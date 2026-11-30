@@ -51,11 +51,9 @@ def canonical(value: Any) -> bytes:
 
 def manifest_id(manifest: dict) -> str:
     payload = {key: manifest[key] for key in IDENTITY_FIELDS}
-    payload.update(
-        (key, manifest[key])
-        for key in ("amd", "intel", "displayName")
-        if key in manifest
-    )
+    for key in ("amd", "intel", "displayName"):
+        if key in manifest:
+            payload[key] = manifest[key]
     payload["archive"] = {"format": manifest["archive"]["format"]}
     return "sha256:" + hashlib.sha256(canonical(payload)).hexdigest()
 
@@ -176,6 +174,10 @@ def base_unchanged(
         raise ValueError("Previous manifest id does not match its payload")
     target = config["variants"][variant]
     base = config["base"] | target.get("base", {})
+    if any(
+        previous.get(key) != target.get(key) for key in ("amd", "intel", "displayName")
+    ):
+        return False
     if (
         previous["variant"] != variant
         or previous["platform"]
@@ -200,10 +202,6 @@ def base_unchanged(
             if target["cuda"]
             else None
         )
-    ):
-        return False
-    if any(
-        previous.get(key) != target.get(key) for key in ("amd", "intel", "displayName")
     ):
         return False
     if previous.get("torchExtras", []) != target.get("torch-extras", []):
@@ -326,7 +324,10 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                         "unsafe-best-match",
                     ]
                     if target.get("amd") is not None
-                    else ["--torch-backend", target["cuda"] or "cpu"]
+                    else [
+                        "--torch-backend",
+                        target.get("torch-backend", target["cuda"] or "cpu"),
+                    ]
                 ),
                 "--only-binary",
                 ":all:",
@@ -564,11 +565,9 @@ def plan(
         ),
         "signature": None,
     }
-    manifest.update(
-        (key, deepcopy(target[key]))
-        for key in ("amd", "intel", "displayName")
-        if key in target
-    )
+    for key in ("amd", "intel", "displayName"):
+        if key in target:
+            manifest[key] = deepcopy(target[key])
     if "torch-extras" in target:
         manifest["torchExtras"] = list(target["torch-extras"])
     manifest["id"] = manifest_id(manifest)

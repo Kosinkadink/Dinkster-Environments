@@ -291,8 +291,8 @@ def acquire(config_path: Path, output: Path) -> Path:
             "https://github.com/astral-sh/python-build-standalone/releases/download/"
             f"{config['base']['release']}/{interpreter['filename']}"
         )
-        attempt = 0
-        while True:
+        archive = b""
+        for attempt in range(3):
             try:
                 with urllib.request.urlopen(url, timeout=60) as response:
                     archive = response.read()
@@ -309,7 +309,6 @@ def acquire(config_path: Path, output: Path) -> Path:
                 if not transient or attempt == 2:
                     raise
                 time.sleep(attempt + 1)
-                attempt += 1
         if (
             len(archive) != interpreter["size"]
             or hashlib.sha256(archive).hexdigest() != interpreter["sha256"]

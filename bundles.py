@@ -172,6 +172,10 @@ def base_unchanged(
         raise ValueError("Previous manifest id does not match its payload")
     base = config["base"]
     target = config["variants"][variant]
+    if any(
+        previous.get(key) != target.get(key) for key in ("amd", "intel", "displayName")
+    ):
+        return False
     if (
         previous["variant"] != variant
         or previous["platform"]

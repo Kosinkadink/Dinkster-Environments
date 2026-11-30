@@ -80,6 +80,14 @@ os = "windows"
 torch-index = "https://download.pytorch.org/whl/cpu"
 cuda = ""
 
+[variants.win-intel]
+os = "windows"
+torch-index = "https://download.pytorch.org/whl/xpu"
+torch-backend = "xpu"
+cuda = ""
+displayName = "Intel graphics"
+intel = { minimumDriver = "32.0.101.8801" }
+
 [variants.linux-cpu]
 os = "linux"
 torch-index = "https://download.pytorch.org/whl/cpu"

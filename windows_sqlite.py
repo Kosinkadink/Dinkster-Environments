@@ -291,6 +291,7 @@ def acquire(config_path: Path, output: Path) -> Path:
             "https://github.com/astral-sh/python-build-standalone/releases/download/"
             f"{config['base']['release']}/{interpreter['filename']}"
         )
+        archive = b""
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(url, timeout=60) as response:

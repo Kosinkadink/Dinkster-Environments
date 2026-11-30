@@ -2113,6 +2113,74 @@ def tools_retention_store(retention_store, monkeypatch):
     return bucket, policy, indexes, releases, consumers
 
 
+@pytest.mark.parametrize("system", ["linux", "windows"])
+@pytest.mark.parametrize("damage", [None, "intel", "displayName"])
+def test_signed_report_validates_intel_identity_and_preserves_live_targets(
+    tools_retention_store, system, damage
+):
+    bucket, policy, indexes, _, _ = tools_retention_store
+    manifest = json.loads(
+        (Path(__file__).parent / "fixtures/base/linux-cpu.json").read_bytes()
+    )
+    variant = "linux-intel" if system == "linux" else "win-intel"
+    manifest.update(
+        variant=variant,
+        platform={"os": system, "arch": "x86_64"},
+        intel={"minimumDriver": "1.18.40196" if system == "linux" else "32.0.101.8801"},
+        displayName="Intel graphics",
+    )
+    payload = {
+        key: value
+        for key, value in manifest.items()
+        if key not in {"id", "signature", "archive"}
+    }
+    payload["archive"] = {"format": "tar+zstd"}
+    identity = (
+        "sha256:"
+        + hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+        ).hexdigest()
+    )
+    manifest["id"] = identity
+    manifest["archive"]["parts"] = [
+        {"filename": "base.tar.zst.001", "size": 3, "sha256": "a" * 64}
+    ]
+    if damage == "intel":
+        manifest["intel"]["minimumDriver"] = "99.0.0"
+    elif damage == "displayName":
+        manifest["displayName"] = "Changed graphics"
+    path = f"base/{variant}/{identity[7:]}"
+    bucket.data[path + "/manifest.json"] = json.dumps(manifest).encode()
+    bucket.data[path + "/extras.json"] = json.dumps(
+        {"format": "dinkster.extras/1", "base": identity, "variant": variant}
+    ).encode()
+    bucket.data[path + "/base.tar.zst.001"] = b"abc"
+    bucket.data[f"base/{variant}/index.json"] = json.dumps([{"path": path}]).encode()
+    channel = read_channel(bucket.data["channels/nightly.json"])
+    channel["base"][variant] = {
+        "id": identity,
+        "locations": [{"type": "mirror", "path": path + "/manifest.json"}],
+    }
+    bucket.data["channels/nightly.json"] = channel_json(channel)
+    before = deepcopy(bucket.data)
+    if damage:
+        with pytest.raises(ValueError, match="Base identity mismatch"):
+            plan(bucket, "bucket", policy, old_naming=True)
+    else:
+        report = plan(bucket, "bucket", policy, old_naming=True)
+        assert path in report["keep"]
+        assert report["baseVariants"][variant]["targets"] == [path]
+        assert indexes[0]["path"] in report["keep"]
+        assert report["tools"]["targets"] == [indexes[1]["path"]]
+        assert indexes[2]["path"] in {entry["path"] for entry in report["delete"]}
+        assert (
+            report["channels"]["channels/nightly.json"]["base"][variant]["id"]
+            == identity
+        )
+    assert bucket.data == before
+    assert bucket.writes == 0
+
+
 @pytest.mark.parametrize("interrupted", [None, "partial-delete", "index-write"])
 def test_tools_retention_preserves_old_pinned_and_channel_publications(
     tools_retention_store, monkeypatch, interrupted

@@ -315,7 +315,7 @@ def test_graphics_requirements_are_authenticated_and_require_rebuild(
     original = plan(config, "linux-intel", lock, 14)
     assert base_unchanged(config, "linux-intel", lock, 14, original)
     for key, value in (
-        ("intel", {"minimumDriver": "17014021"}),
+        ("intel", {"minimumDriver": "1.18.40197"}),
         ("displayName", "Different graphics"),
     ):
         changed = copy.deepcopy(original)

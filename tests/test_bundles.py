@@ -19,8 +19,10 @@ from botocore.exceptions import ClientError
 from conftest import channel_json, read_channel
 
 from bundles import (
+    base_release_name,
     base_unchanged,
     build,
+    canonical,
     extract,
     fetch,
     manifest_id,
@@ -258,6 +260,63 @@ def test_linux_nvidia_manifest_keeps_complete_cuda_closure(config: dict) -> None
     )
     with pytest.raises(ValueError, match="no compatible locked wheel for nvidia-nvtx"):
         plan(config, "linux-nvidia", resolved, 12, resolved)
+
+
+@pytest.mark.parametrize(("vendor", "backend"), [("amd", "rocm7.2"), ("intel", "xpu")])
+def test_graphics_base_requirements_are_authenticated(
+    config: dict, lock: dict, vendor: str, backend: str
+) -> None:
+    variant = f"linux-{vendor}"
+    config["variants"][variant] = {
+        "os": "linux",
+        "cuda": "",
+        "torch-backend": backend,
+        "torch-index": f"https://download.pytorch.org/whl/{backend}",
+        "displayName": f"{vendor.upper()} graphics",
+        vendor: {"minimumDriver": "6.14"},
+    }
+    for name, version in (("torch", "2.14.1"), ("torchvision", "0.29.1")):
+        lock["package"].append(
+            package(
+                name,
+                f"{version}+{backend}",
+                config["variants"][variant]["torch-index"],
+                ["manylinux_2_28_x86_64"],
+            )
+        )
+    manifest = plan(config, variant, lock, 14)
+    manifest["archive"]["parts"] = [
+        {"filename": "base.tar.zst.001", "sha256": "b" * 64, "size": 99}
+    ]
+    payload = {
+        key: manifest[key]
+        for key in (
+            "format",
+            "variant",
+            "platform",
+            "python",
+            "interpreter",
+            "wheels",
+            "replaces",
+            "workerProtocol",
+            "nvidia",
+            vendor,
+            "displayName",
+        )
+    }
+    payload["archive"] = {"format": "tar+zstd"}
+    expected = "sha256:" + hashlib.sha256(canonical(payload)).hexdigest()
+    assert manifest["id"] == expected
+    assert (
+        base_release_name(f"base-{variant}-{manifest['label']}", variant)
+        == (manifest["label"])
+    )
+    assert base_unchanged(config, variant, lock, 14, manifest)
+    config["variants"][variant][vendor] = {"minimumDriver": "6.15"}
+    assert not base_unchanged(config, variant, lock, 14, manifest)
+    tampered = copy.deepcopy(manifest)
+    tampered[vendor]["minimumDriver"] = "6.13"
+    assert manifest_id(tampered) != expected
 
 
 def test_identity_ignores_engine_only_changes_but_tracks_payload(

@@ -49,6 +49,9 @@ def canonical(value: Any) -> bytes:
 
 def manifest_id(manifest: dict) -> str:
     payload = {key: manifest[key] for key in IDENTITY_FIELDS}
+    for key in ("amd", "intel", "displayName"):
+        if key in manifest:
+            payload[key] = manifest[key]
     payload["archive"] = {"format": manifest["archive"]["format"]}
     return "sha256:" + hashlib.sha256(canonical(payload)).hexdigest()
 
@@ -193,6 +196,10 @@ def base_unchanged(
             if target["cuda"]
             else None
         )
+        or any(
+            previous.get(key) != target.get(key)
+            for key in ("amd", "intel", "displayName")
+        )
     ):
         return False
     environment = target_environment(base["python"], target)
@@ -286,7 +293,10 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 *(
                     []
                     if target["torch-index"] == "https://pypi.org/simple"
-                    else ["--torch-backend", target["cuda"] or "cpu"]
+                    else [
+                        "--torch-backend",
+                        target.get("torch-backend", target["cuda"] or "cpu"),
+                    ]
                 ),
                 "--only-binary",
                 ":all:",
@@ -500,6 +510,9 @@ def plan(
         ),
         "signature": None,
     }
+    for key in ("amd", "intel", "displayName"):
+        if key in target:
+            manifest[key] = target[key]
     manifest["id"] = manifest_id(manifest)
     return labelled_manifest(manifest, config["source"])
 
@@ -524,7 +537,11 @@ def labelled_manifest(
         },
         label=(
             f"{built_at[:10]}-py{manifest['python']}-torch{version.base_version}"
-            + (f"-{version.local}" if manifest["nvidia"] else "")
+            + (
+                f"-{version.local}"
+                if any(manifest.get(vendor) for vendor in ("nvidia", "amd", "intel"))
+                else ""
+            )
             + f"-{manifest['id'][7:15]}"
         ),
     )
@@ -749,7 +766,7 @@ def base_release_name(tag: str, variant: str) -> str | None:
     name = tag.removeprefix(prefix)
     if re.fullmatch(
         r"(?:[0-9a-f]{64}|[0-9]{4}-[0-9]{2}-[0-9]{2}-py[0-9][A-Za-z0-9.]*"
-        r"-torch[0-9][A-Za-z0-9.]*(?:-cu[0-9]+)?-[0-9a-f]{8})",
+        r"-torch[0-9][A-Za-z0-9.]*(?:-cu[0-9]+|-rocm[0-9.]+|-xpu)?-[0-9a-f]{8})",
         name,
     ):
         return name

@@ -27,6 +27,8 @@ jobs:
             runner: windows-latest
           - variant: win-nvidia-cu126
             runner: windows-latest
+          - variant: win-intel
+            runner: windows-latest
           - variant: mac-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
@@ -116,6 +118,8 @@ jobs:
             runner: windows-latest
           - variant: win-nvidia-cu126
             runner: windows-latest
+          - variant: win-intel
+            runner: windows-latest
           - variant: mac-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
@@ -153,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [linux-cpu, linux-nvidia, win-cpu, win-nvidia, win-nvidia-cu126, mac-arm64]
+        variant: [linux-cpu, linux-nvidia, win-cpu, win-nvidia, win-nvidia-cu126, win-intel, mac-arm64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

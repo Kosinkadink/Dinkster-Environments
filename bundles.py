@@ -49,6 +49,9 @@ def canonical(value: Any) -> bytes:
 
 def manifest_id(manifest: dict) -> str:
     payload = {key: manifest[key] for key in IDENTITY_FIELDS}
+    for key in ("amd", "intel", "displayName"):
+        if key in manifest:
+            payload[key] = manifest[key]
     payload["archive"] = {"format": manifest["archive"]["format"]}
     return "sha256:" + hashlib.sha256(canonical(payload)).hexdigest()
 
@@ -169,6 +172,10 @@ def base_unchanged(
         raise ValueError("Previous manifest id does not match its payload")
     base = config["base"]
     target = config["variants"][variant]
+    if any(
+        previous.get(key) != target.get(key) for key in ("amd", "intel", "displayName")
+    ):
+        return False
     if (
         previous["variant"] != variant
         or previous["platform"]
@@ -286,7 +293,10 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 *(
                     []
                     if target["torch-index"] == "https://pypi.org/simple"
-                    else ["--torch-backend", target["cuda"] or "cpu"]
+                    else [
+                        "--torch-backend",
+                        target.get("torch-backend", target["cuda"] or "cpu"),
+                    ]
                 ),
                 "--only-binary",
                 ":all:",
@@ -500,6 +510,9 @@ def plan(
         ),
         "signature": None,
     }
+    for key in ("amd", "intel", "displayName"):
+        if key in target:
+            manifest[key] = target[key]
     manifest["id"] = manifest_id(manifest)
     return labelled_manifest(manifest, config["source"])
 

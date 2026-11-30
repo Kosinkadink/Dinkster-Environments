@@ -16,12 +16,14 @@ import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import zstandard
 from packaging.markers import Marker
+from packaging.specifiers import SpecifierSet
 from packaging.tags import compatible_tags, cpython_tags, mac_platforms
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
@@ -49,6 +51,11 @@ def canonical(value: Any) -> bytes:
 
 def manifest_id(manifest: dict) -> str:
     payload = {key: manifest[key] for key in IDENTITY_FIELDS}
+    payload.update(
+        (key, manifest[key])
+        for key in ("amd", "intel", "displayName")
+        if key in manifest
+    )
     payload["archive"] = {"format": manifest["archive"]["format"]}
     return "sha256:" + hashlib.sha256(canonical(payload)).hexdigest()
 
@@ -167,8 +174,8 @@ def base_unchanged(
         return False
     if manifest_id(previous) != previous["id"]:
         raise ValueError("Previous manifest id does not match its payload")
-    base = config["base"]
     target = config["variants"][variant]
+    base = config["base"] | target.get("base", {})
     if (
         previous["variant"] != variant
         or previous["platform"]
@@ -195,10 +202,17 @@ def base_unchanged(
         )
     ):
         return False
+    if any(
+        previous.get(key) != target.get(key) for key in ("amd", "intel", "displayName")
+    ):
+        return False
+    if previous.get("torchExtras", []) != target.get("torch-extras", []):
+        return False
     environment = target_environment(base["python"], target)
     locked = applicable_packages(lock, environment)
     wheels = {wheel["name"]: wheel for wheel in previous["wheels"]}
     interfaces = interface_names(lock, base["packages"], environment, list(wheels))
+    interfaces.difference_update(target.get("base", {}))
     if not set(base["packages"]).issubset(wheels):
         return False
     if previous["replaces"] != replacement_membership(
@@ -206,8 +220,11 @@ def base_unchanged(
     ):
         return False
     for name, wheel in wheels.items():
-        version = Version(wheel["version"]).base_version
-        if name in base["packages"] and version != base[name]:
+        if wheel.get("source") != target.get("source-wheels", {}).get(name):
+            return False
+        if name in base["packages"] and Version(wheel["version"]) not in SpecifierSet(
+            f"=={base[name]}"
+        ):
             return False
         if name in ("torch", "torchvision") and (
             wheel["index"].rstrip("/") != target["torch-index"].rstrip("/")
@@ -244,11 +261,12 @@ def base_unchanged(
 
 def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
     """Resolve only on the publisher; clients use the finished manifest offline."""
-    base = config["base"]
     target = config["variants"][variant]
+    base = config["base"] | target.get("base", {})
     environment = target_environment(base["python"], target)
     locked = applicable_packages(lock, environment)
     interfaces = interface_names(lock, base["packages"], environment, [])
+    interfaces.difference_update(target.get("base", {}))
     constraints = []
     for name, packages in locked.items():
         if name not in interfaces:
@@ -258,9 +276,24 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
             raise ValueError(f"Ambiguous target lock versions for {name}: {versions}")
         if versions:
             constraints.append(f"{name}=={versions.pop()}")
-    requirements = "\n".join(f"{name}=={base[name]}" for name in base["packages"])
+    extras = ",".join(target.get("torch-extras", []))
+    requirements = "\n".join(
+        f"{name}{f'[{extras}]' if extras and name in ('torch', 'torchvision') else ''}"
+        f"=={base[name]}"
+        for name in base["packages"]
+    )
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
+        source_artifacts = {}
+        for name, source in target.get("source-wheels", {}).items():
+            output = build_source_wheel(source, root / name)
+            source_artifacts[name] = {
+                "url": source["url"],
+                "filename": output.name,
+                "size": output.stat().st_size,
+                "hash": "sha256:" + hashlib.sha256(output.read_bytes()).hexdigest(),
+                "source": deepcopy(source),
+            }
         (root / "requirements.in").write_text(requirements)
         (root / "constraints.txt").write_text("\n".join(constraints))
         subprocess.run(
@@ -286,10 +319,22 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 *(
                     []
                     if target["torch-index"] == "https://pypi.org/simple"
+                    else [
+                        "--index",
+                        target["torch-index"],
+                        "--index-strategy",
+                        "unsafe-best-match",
+                    ]
+                    if target.get("amd") is not None
                     else ["--torch-backend", target["cuda"] or "cpu"]
                 ),
                 "--only-binary",
                 ":all:",
+                *[
+                    argument
+                    for name in source_artifacts
+                    for argument in ("--find-links", str(root / name))
+                ],
                 "--no-sources",
                 "--no-config",
                 "--quiet",
@@ -303,8 +348,21 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
     packages = []
     for package in resolved["packages"]:
         wheels = []
+        if package["name"] in source_artifacts:
+            wheels.append(source_artifacts[package["name"]])
         for wheel in package["wheels"]:
+            if package["name"] in source_artifacts:
+                continue
             size = wheel.get("size")
+            sha = wheel.get("hashes", {}).get("sha256")
+            if sha is None:
+                digest = hashlib.sha256()
+                size = 0
+                with urllib.request.urlopen(wheel["url"], timeout=120) as response:
+                    while chunk := response.read(1024 * 1024):
+                        size += len(chunk)
+                        digest.update(chunk)
+                sha = digest.hexdigest()
             if size is None:
                 request = urllib.request.Request(wheel["url"], method="HEAD")
                 with urllib.request.urlopen(request, timeout=120) as response:
@@ -313,7 +371,7 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 {
                     "url": wheel["url"],
                     "size": size,
-                    "hash": "sha256:" + wheel["hashes"]["sha256"],
+                    "hash": "sha256:" + sha,
                 }
             )
         packages.append(
@@ -322,7 +380,11 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 "version": package["version"],
                 "source": {
                     "registry": target["torch-index"]
-                    if package["name"] in ("torch", "torchvision")
+                    if any(
+                        urllib.parse.urlsplit(wheel["url"]).hostname
+                        == urllib.parse.urlsplit(target["torch-index"]).hostname
+                        for wheel in wheels
+                    )
                     else "https://pypi.org/simple"
                 },
                 "wheels": wheels,
@@ -334,8 +396,8 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
 def plan(
     config: dict, variant: str, lock: dict, protocol: int, resolved: dict | None = None
 ) -> dict:
-    base = config["base"]
     target = config["variants"][variant]
+    base = config["base"] | target.get("base", {})
     python = base["python"]
     major, minor, *_ = (int(part) for part in python.split("."))
     platforms = {
@@ -399,7 +461,7 @@ def plan(
         if name in base and isinstance(base[name], str):
             version = Version(package["version"])
             pin = base[name]
-            if version.base_version != pin:
+            if version not in SpecifierSet(f"=={pin}"):
                 raise ValueError(f"{name} {version} does not match base pin {pin}")
         if "registry" not in package["source"]:
             raise ValueError(
@@ -409,11 +471,12 @@ def plan(
         pending.extend(package.get("dependencies", []))
 
     interfaces = interface_names(lock, base["packages"], environment, list(selected))
+    interfaces.difference_update(target.get("base", {}))
     wheels = []
     for name, package in selected.items():
         matches = []
         for wheel in package.get("wheels", []):
-            filename = urllib.parse.unquote(
+            filename = wheel.get("filename") or urllib.parse.unquote(
                 urllib.parse.urlsplit(wheel["url"]).path.rsplit("/", 1)[-1]
             )
             wheel_name, wheel_version, _, wheel_tags = parse_wheel_filename(filename)
@@ -467,6 +530,7 @@ def plan(
                 "url": wheel["url"],
                 "verification": verification,
                 "lockedVersion": locked_version,
+                **({"source": wheel["source"]} if "source" in wheel else {}),
             }
         )
     interpreter = dict(config["interpreters"][target["os"]])
@@ -500,6 +564,13 @@ def plan(
         ),
         "signature": None,
     }
+    manifest.update(
+        (key, deepcopy(target[key]))
+        for key in ("amd", "intel", "displayName")
+        if key in target
+    )
+    if "torch-extras" in target:
+        manifest["torchExtras"] = list(target["torch-extras"])
     manifest["id"] = manifest_id(manifest)
     return labelled_manifest(manifest, config["source"])
 
@@ -530,12 +601,57 @@ def labelled_manifest(
     )
 
 
+def build_source_wheel(source: dict, output: Path) -> Path:
+    """Freeze upstream Python bootstrap code into an offline wheel on the producer."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        archive = root / source["filename"]
+        fetch(source, archive)
+        constraints = root / "constraints.txt"
+        constraints.write_text("\n".join(source["build-constraints"]))
+        subprocess.run(
+            [
+                "uv",
+                "build",
+                str(archive),
+                "--wheel",
+                "--out-dir",
+                str(output),
+                "--build-constraints",
+                str(constraints),
+                "--no-config",
+            ],
+            env=dict(os.environ, **source["environment"]),
+            check=True,
+        )
+        (wheel,) = output.glob("*.whl")
+        return wheel
+
+
 def fetch(artifact: dict, destination: Path) -> None:
     if Path(artifact["filename"]).name != artifact["filename"]:
         raise ValueError("Artifact filename must be a basename")
     digest = hashlib.sha256()
     size = 0
     try:
+        if "source" in artifact:
+            with tempfile.TemporaryDirectory() as temporary:
+                wheel = build_source_wheel(
+                    artifact["source"], Path(temporary) / "wheels"
+                )
+                if wheel.name != artifact["filename"]:
+                    raise ValueError("Built wheel filename differs from the manifest")
+                shutil.copyfile(wheel, destination)
+            with destination.open("rb") as stream:
+                sha = hashlib.file_digest(stream, "sha256").hexdigest()
+            if (
+                destination.stat().st_size != artifact["size"]
+                or sha != artifact["sha256"]
+            ):
+                raise ValueError(
+                    f"Built wheel differs from pinned size/hash: {destination.name}"
+                )
+            return
         with urllib.request.urlopen(artifact["url"], timeout=120) as response:
             with destination.open("wb") as output:
                 while chunk := response.read(1024 * 1024):

@@ -80,6 +80,18 @@ def lock(config: dict) -> dict:
         [
             package("torch", "2.14.1", pypi, platforms),
             package("torchvision", "0.29.1", pypi, platforms),
+            package(
+                "torch",
+                "2.15.0+rocm10.2.0",
+                "https://stable.repo.amd.com/rocm/whl-next",
+                platforms,
+            ),
+            package(
+                "torchvision",
+                "0.29.2+rocm10.2.0",
+                "https://stable.repo.amd.com/rocm/whl-next",
+                platforms,
+            ),
         ]
     )
     return {"package": packages}
@@ -152,6 +164,24 @@ def test_variant_selects_exact_locked_artifacts(
         "os": "linux" if platform == "manylinux_2_28_x86_64" else "windows",
         "arch": "x86_64",
     }
+
+
+def test_amd_overrides_keep_cpu_payload_and_authenticate_driver(
+    config: dict, lock: dict
+) -> None:
+    cpu = plan(config, "win-cpu", lock, 11)
+    amd = plan(config, "win-amd", lock, 11)
+    assert next(w for w in amd["wheels"] if w["name"] == "torch")["version"] == (
+        "2.15.0+rocm10.2.0"
+    )
+    assert next(w for w in amd["wheels"] if w["name"] == "torchvision")["version"] == (
+        "0.29.2+rocm10.2.0"
+    )
+    assert plan(config, "win-cpu", lock, 11)["id"] == cpu["id"]
+    assert base_unchanged(config, "win-amd", lock, 11, amd)
+    config["variants"]["win-amd"]["amd"]["minimumDriver"] = "32.0.32029.2011"
+    assert not base_unchanged(config, "win-amd", lock, 11, amd)
+    assert plan(config, "win-amd", lock, 11)["id"] != amd["id"]
 
 
 @pytest.mark.parametrize(

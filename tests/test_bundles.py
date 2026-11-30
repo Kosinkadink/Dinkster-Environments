@@ -301,6 +301,33 @@ def test_identity_ignores_engine_only_changes_but_tracks_payload(
         build(retired, Path("unused"))
 
 
+def test_graphics_requirements_are_authenticated_and_require_rebuild(
+    config: dict, lock: dict, tmp_path: Path
+) -> None:
+    index = "https://download.pytorch.org/whl/xpu"
+    platforms = ["manylinux_2_28_x86_64"]
+    lock["package"].extend(
+        [
+            package("torch", "2.14.1+xpu", index, platforms),
+            package("torchvision", "0.29.1+xpu", index, platforms),
+        ]
+    )
+    original = plan(config, "linux-intel", lock, 14)
+    assert base_unchanged(config, "linux-intel", lock, 14, original)
+    for key, value in (
+        ("intel", {"minimumDriver": "17014021"}),
+        ("displayName", "Different graphics"),
+    ):
+        changed = copy.deepcopy(original)
+        changed[key] = value
+        with pytest.raises(ValueError, match="Manifest id does not match its payload"):
+            build(changed, tmp_path / "tampered")
+        updated = copy.deepcopy(config)
+        updated["variants"]["linux-intel"][key] = value
+        assert not base_unchanged(updated, "linux-intel", lock, 14, original)
+        assert plan(updated, "linux-intel", lock, 14)["id"] != original["id"]
+
+
 def test_missing_or_wrong_pin_never_resolves(config: dict, lock: dict) -> None:
     lock["package"] = [p for p in lock["package"] if p["name"] != "torch"]
     with pytest.raises(ValueError, match="expected one locked torch, found 0"):

@@ -93,6 +93,14 @@ os = "linux"
 torch-index = "https://download.pytorch.org/whl/cpu"
 cuda = ""
 
+[variants.linux-intel]
+os = "linux"
+torch-index = "https://download.pytorch.org/whl/xpu"
+torch-backend = "xpu"
+cuda = ""
+displayName = "Intel graphics"
+intel = { minimumDriver = "1.18.40196" }
+
 [variants.linux-nvidia]
 os = "linux"
 torch-index = "https://download.pytorch.org/whl/cu132"

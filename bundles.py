@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
+import zipfile
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -624,6 +625,17 @@ def build_source_wheel(source: dict, output: Path) -> Path:
             check=True,
         )
         (wheel,) = output.glob("*.whl")
+        # ZIP storage avoids interpreter-specific zlib output in the wheel identity.
+        with zipfile.ZipFile(wheel) as built:
+            entries = {name: built.read(name) for name in built.namelist()}
+        with zipfile.ZipFile(wheel, "w", compression=zipfile.ZIP_STORED) as normalized:
+            for name, data in sorted(entries.items()):
+                member = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                member.create_system = 3
+                member.external_attr = (
+                    0o40755 if name.endswith("/") else 0o100644
+                ) << 16
+                normalized.writestr(member, data)
         return wheel
 
 

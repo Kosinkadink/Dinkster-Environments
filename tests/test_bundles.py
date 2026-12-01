@@ -154,6 +154,31 @@ def test_variant_selects_exact_locked_artifacts(
     }
 
 
+def test_amd_overrides_keep_cpu_payload_and_authenticate_driver(
+    config: dict, lock: dict
+) -> None:
+    cpu = plan(config, "win-cpu", lock, 11)
+    resolved = copy.deepcopy(lock)
+    resolved["package"].extend(
+        package(
+            name, version, config["variants"]["win-amd"]["torch-index"], ["win_amd64"]
+        )
+        for name, version in config["variants"]["win-amd"]["base"].items()
+    )
+    amd = plan(config, "win-amd", lock, 11, resolved)
+    assert next(w for w in amd["wheels"] if w["name"] == "torch")["version"] == (
+        "2.14.0+rocm10.2.0"
+    )
+    assert next(w for w in amd["wheels"] if w["name"] == "torchvision")["version"] == (
+        "0.29.0+rocm10.2.0"
+    )
+    assert plan(config, "win-cpu", lock, 11)["id"] == cpu["id"]
+    assert base_unchanged(config, "win-amd", lock, 11, amd)
+    config["variants"]["win-amd"]["amd"]["minimumDriver"] = "32.0.32029.2011"
+    assert not base_unchanged(config, "win-amd", lock, 11, amd)
+    assert plan(config, "win-amd", lock, 11, resolved)["id"] != amd["id"]
+
+
 @pytest.mark.parametrize(
     ("variant", "suffix", "torch_version", "torch_index"),
     [

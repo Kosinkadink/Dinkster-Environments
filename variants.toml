@@ -80,6 +80,28 @@ os = "windows"
 torch-index = "https://download.pytorch.org/whl/cpu"
 cuda = ""
 
+[variants.win-amd]
+os = "windows"
+torch-index = "https://stable.repo.amd.com/rocm/whl-next"
+torch-extras = ["device-all"]
+cuda = ""
+displayName = "AMD graphics"
+
+[variants.win-amd.amd]
+minimumDriver = "32.0.32029.2010"
+
+[variants.win-amd.base]
+torch = "2.14.0+rocm10.2.0"
+torchvision = "0.29.0+rocm10.2.0"
+
+[variants.win-amd.source-wheels.rocm]
+url = "https://stable.repo.amd.com/rocm/core/whl-next/rocm/rocm-10.2.0.tar.gz"
+filename = "rocm-10.2.0.tar.gz"
+size = 29416
+sha256 = "1ed367cf6fcaeb183ac2cb930605320c6486888881b7d523c998f521f328f027"
+build-constraints = ["setuptools==82.0.0"]
+environment = { SOURCE_DATE_EPOCH = "315532800", ROCM_SDK_TARGET_FAMILY = "gfx1010" }
+
 [variants.win-intel]
 os = "windows"
 torch-index = "https://download.pytorch.org/whl/xpu"

@@ -1,6 +1,6 @@
 [source]
 repository = "Kosinkadink/Dinkster"
-commit = "756d58da4cbabb47c950cf5a6864bfe5c36c3ae1"
+commit = "16846a9eedbab0dd21ca04960d7d6aa11857312f"
 
 [base]
 python = "3.14.10"

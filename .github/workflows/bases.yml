@@ -19,6 +19,8 @@ jobs:
         include:
           - variant: linux-cpu
             runner: ubuntu-latest
+          - variant: linux-intel
+            runner: ubuntu-latest
           - variant: linux-nvidia
             runner: ubuntu-latest
           - variant: win-cpu
@@ -112,6 +114,8 @@ jobs:
         include:
           - variant: linux-cpu
             runner: ubuntu-latest
+          - variant: linux-intel
+            runner: ubuntu-latest
           - variant: linux-nvidia
             runner: ubuntu-latest
           - variant: win-cpu
@@ -161,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [linux-cpu, linux-nvidia, win-cpu, win-amd, win-nvidia, win-nvidia-cu126, win-intel, mac-arm64]
+        variant: [linux-cpu, linux-intel, linux-nvidia, win-cpu, win-amd, win-nvidia, win-nvidia-cu126, win-intel, mac-arm64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

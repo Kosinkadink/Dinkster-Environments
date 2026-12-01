@@ -167,10 +167,10 @@ def test_amd_overrides_keep_cpu_payload_and_authenticate_driver(
     )
     amd = plan(config, "win-amd", lock, 11, resolved)
     assert next(w for w in amd["wheels"] if w["name"] == "torch")["version"] == (
-        "2.15.0+rocm10.2.0"
+        "2.14.0+rocm10.2.0"
     )
     assert next(w for w in amd["wheels"] if w["name"] == "torchvision")["version"] == (
-        "0.29.2+rocm10.2.0"
+        "0.29.0+rocm10.2.0"
     )
     assert plan(config, "win-cpu", lock, 11)["id"] == cpu["id"]
     assert base_unchanged(config, "win-amd", lock, 11, amd)

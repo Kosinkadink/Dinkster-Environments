@@ -99,7 +99,9 @@ torch-index = "https://stable.repo.amd.com/rocm/whl-next"
 torch-extras = ["device-all"]
 cuda = ""
 displayName = "AMD graphics"
-amd = {}
+# ROCm 10.2 Radeon: RHEL 9.9 kernel 5.14.0-741; dotted kernel comparison.
+# https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html (2026-12-01)
+amd = { minimumDriver = "5.14.0" }
 
 [variants.linux-amd.base]
 torch = "2.14.0+rocm10.2.0"

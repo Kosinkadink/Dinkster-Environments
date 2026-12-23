@@ -1,0 +1,51 @@
+name: ARM64 tools relocation
+on:
+  push:
+    branches: [arm64-probe-a148]
+    paths: [.github/workflows/tools.yml]
+permissions:
+  contents: read
+jobs:
+  tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Kosinkadink/Dinkster
+          ref: 29525a79bbd39403a1083ad5fdfcbf1a5d744bb6
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ccd583a1e8b25be69d45dd0cbab3cda51c609a96
+          path: .release/environments
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - shell: bash
+        run: |
+          uv run --no-project --python 3.14.10 --with packaging==26.2 -m scripts.build_release --supervisor-only --output .release/supervisor
+          uv run --no-project --python 3.14.10 --with packaging==26.2 -m scripts.build_native_tools --environments .release/environments --supervisor-wheel .release/supervisor/*.whl --output .release/tools
+          uv run --no-project --python 3.14.10 python - <<'PY'
+          import json, os, subprocess, zipfile
+          from pathlib import Path
+          [artifact] = Path('.release/tools').glob('*-arm64.zip')
+          root = Path('relocated client').resolve()
+          with zipfile.ZipFile(artifact) as archive:
+              archive.extractall(root)
+              if os.name != 'nt':
+                  for member in archive.infolist():
+                      (root / member.filename).chmod((member.external_attr >> 16) & 0o777)
+          python = root / ('python/python.exe' if os.name == 'nt' else 'python/bin/python3')
+          env = {**os.environ,'PATH':'','UV_OFFLINE':'1','DINKSTER_HOME':str(root/'data')}
+          for args in [['-m','dinkster_supervisor.environment','--root',str(root/'absent'),'status','--json'],['-m','dinkster_library','--describe']]:
+              output = subprocess.check_output([str(python),'-I',*args],env=env,cwd=root)
+              print(json.loads(output))
+          PY

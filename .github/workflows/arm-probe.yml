@@ -1,0 +1,32 @@
+name: Native SQLite identity
+on:
+  push:
+    branches: [arm64-probe-a148]
+    paths: [.github/workflows/arm-probe.yml]
+permissions:
+  contents: read
+jobs:
+  sqlite:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.29'
+          enable-cache: false
+      - shell: bash
+        run: |
+          uv run --no-project --python 3.14.10 --with ziglang==0.14.1 python - <<'PY'
+          import platform, tomllib, windows_sqlite as sql
+          from pathlib import Path
+          print(platform.machine())
+          assert platform.machine().lower() == 'arm64'
+          zig = next(p for p in tomllib.loads(Path('uv.lock').read_text())['package'] if p['name']=='ziglang')
+          row = next(w for w in zig['wheels'] if w['url'].endswith('win_arm64.whl'))
+          sql.TOOLCHAIN = dict(url=row['url'], size=row['size'], sha256=row['hash'][7:])
+          sql.FLAGS[1] = 'aarch64-windows-gnu'
+          print(sql.build(Path('sqlite')))
+          PY

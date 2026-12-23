@@ -76,6 +76,7 @@ jobs:
                       print(action,targets,code)
           PY
           done
-          printf x >> "$runtime"
+          "$py" -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"a"); z.comment=b"changed"; z.close()' "$runtime"
           if uv pip install --reinstall --no-cache --offline --no-index --find-links wheels --require-hashes --python "$py" -r candidate.txt > rejected.log 2>&1; then exit 1; fi
+          cat rejected.log
           grep -i 'hash mismatch' rejected.log

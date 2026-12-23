@@ -1,0 +1,87 @@
+name: Native ARM64 qualification
+on:
+  push:
+    branches: [arm64-probe-a148]
+    paths: [.github/workflows/native.yml]
+permissions:
+  contents: read
+jobs:
+  base:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04-arm, variant: linux-arm64-cpu}
+          - {os: windows-11-arm, variant: win-arm64-nvidia}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ccd583a1e8b25be69d45dd0cbab3cda51c609a96
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Kosinkadink/Dinkster
+          ref: 8b611a0b8bcf85be576be53fc8ac7002ca163064
+          path: source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - shell: bash
+        run: |
+          uv venv --python 3.14.10
+          uv pip install packaging zstandard ziglang==0.14.1
+          py=.venv/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=.venv/Scripts/python.exe; fi
+          "$py" -c 'import platform; print(platform.machine()); assert platform.machine().lower() in ("arm64", "aarch64")'
+          if [ "$RUNNER_OS" = Windows ]; then "$py" windows_sqlite.py acquire --config variants.toml --output patched; fi
+          "$py" bundles.py plan --source source --variant ${{ matrix.variant }} --output plan.json
+          "$py" bundles.py build --manifest plan.json --output dist
+          "$py" bundles.py verify --directory dist
+          "$py" - <<'PY'
+          from pathlib import Path
+          import bundles,json,subprocess
+          base=json.loads(Path('dist/manifest.json').read_text())
+          bundles.extract(Path('dist'),base,Path('native'))
+          python=Path('native')/base['interpreter']['executable']
+          subprocess.run(['uv','pip','install','--python',str(python),'--no-index','--no-deps',*map(str,Path('native/wheels').glob('*.whl'))],check=True)
+          subprocess.run([str(python),'-I','-c','import torch,torchvision,cv2,numpy as np; print(torch.__version__,torchvision.__version__,cv2.__version__); assert torchvision.ops.nms(torch.tensor([[0.,0.,2.,2.]]),torch.ones(1),0.5).tolist()==[0]; x=np.arange(60,dtype=np.uint8).reshape(4,5,3); assert np.array_equal(cv2.imdecode(cv2.imencode(".png",x)[1],1),x)'],check=True)
+          if base['variant']=='linux-arm64-cpu':
+              assert bundles.build(base,Path('rebuilt'))['id']==base['id']
+          PY
+  workflow:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Kosinkadink/Dinkster-Frontend
+          ref: fb7dec87ee93b52f3831e7f2424d5037e66bdc67
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          architecture: arm64
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.8
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          uv venv --seed --python 3.14.10
+          py=.venv/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=.venv/Scripts/python.exe; fi
+          "$py" scripts/build_workflow.py
+          "$py" -m pip install --no-index dist/*.whl
+          "$py" scripts/test_workflow_parts.py

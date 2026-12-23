@@ -1,0 +1,52 @@
+name: Verify optional ARM64 staging bases
+on:
+  push:
+    branches: [arm64-probe-a148]
+    paths: [.github/workflows/arm-stage-bases.yml]
+permissions:
+  contents: read
+jobs:
+  base:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {os: ubuntu-24.04-arm, variant: linux-arm64-cpu}
+          - {os: windows-11-arm, variant: win-arm64-nvidia}
+          - {os: ubuntu-24.04-arm, variant: linux-arm64-nvidia}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ccd583a1e8b25be69d45dd0cbab3cda51c609a96
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Kosinkadink/Dinkster
+          ref: 548b57cd9bc2686f6ceb44d6aa7e98ca75ea3890
+          path: source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.9'
+          enable-cache: false
+      - shell: bash
+        run: |
+          set -eu
+          uv venv --python 3.14.10
+          uv pip install packaging zstandard ziglang==0.14.1
+          py=.venv/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=.venv/Scripts/python.exe; fi
+          "$py" -c 'import platform; assert platform.machine().lower() in ("arm64", "aarch64")'
+          if [ "$RUNNER_OS" = Windows ]; then "$py" windows_sqlite.py acquire --config variants.toml --output patched; fi
+          "$py" bundles.py plan --source source --variant ${{ matrix.variant }} --output plan.json
+          "$py" bundles.py build --manifest plan.json --output dist
+          "$py" bundles.py verify --directory dist
+          sha256sum dist/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.variant }}
+          path: dist/manifest.json
+          if-no-files-found: error

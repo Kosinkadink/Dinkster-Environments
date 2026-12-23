@@ -5,6 +5,7 @@ on:
     paths: [.github/workflows/split-arm.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
   candidate:
     strategy:
@@ -19,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Kosinkadink/Dinkster-Frontend
-          ref: 85e16969467564dc15a29c636ad9b76996281f0e
+          ref: b9537da2a0c004e6e5f27844546c0929328855e1
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -27,6 +28,19 @@ jobs:
           ref: fb7dec87ee93b52f3831e7f2424d5037e66bdc67
           path: arm
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Kosinkadink/Dinkster
+          ref: 38868ff210dd8bff172e37eb287bd081d57432c0
+          path: engine
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          repository: Kosinkadink/Dinkster-Frontend
+          run-id: 51256686833
+          github-token: ${{ github.token }}
+          name: editor
+          path: editor
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -38,18 +52,20 @@ jobs:
       - shell: bash
         run: |
           set -eu
+          node -e 'console.log(process.arch, process.version); if(process.arch!=="arm64" || process.version!=="v26.15.1") process.exit(1)'
           cp arm/scripts/build_workflow.py scripts/
           mkdir wheels
-          uv run --no-project --python 3.14.10 python scripts/build_workflow_parts.py runtime --output wheels
+          uv run --no-project --python 3.14.10 python scripts/build_workflow_parts.py runtime --output dist
+          mv dist/dinkster_workflow_runtime-*.whl wheels/
           runtime=wheels/dinkster_workflow_runtime-26.15.1.post1-py3-none-${{ matrix.tag }}.whl
-          compiler=dinkster_workflow-0.1.1.dev51237024718-py3-none-any.whl
-          digest=eea752d568c2ab1874bd38ab9ddb683888d9abed58d89365f1a26b260083aebd
-          curl -fsS "https://releases.dinkster.org/staging/dev/v1/objects/$digest/$compiler" -o "wheels/$compiler"
+          compiler=dinkster_workflow-0.1.1.dev2975-py3-none-any.whl
+          digest=73a8d0f18f3d15c8cf804994faaea96f2a94cb397595a4fd8bd6df23eda7e782
+          cp "editor/$compiler" wheels/
           echo "$digest  wheels/$compiler" | sha256sum -c -
           test -f "$runtime"
           hash=$(sha256sum "$runtime" | cut -d' ' -f1)
           echo "dinkster-workflow-runtime==26.15.1.post1 --hash=sha256:$hash" > candidate.txt
-          echo "dinkster-workflow==0.1.1.dev51237024718 --hash=sha256:$digest" >> candidate.txt
+          echo "dinkster-workflow==0.1.1.dev2975 --hash=sha256:$digest" >> candidate.txt
           cat candidate.txt
           for target in clean replay; do
             uv venv --offline --python 3.14.10 "$target"
@@ -59,7 +75,7 @@ jobs:
             uv pip check --python "$py"
             "$py" -I - <<'PY'
           from importlib.metadata import distribution
-          import json, os, platform, subprocess
+          import json, os, platform, subprocess, sys
           from pathlib import Path
           assert platform.machine().lower() in ('arm64','aarch64')
           runtime=distribution('dinkster-workflow-runtime')
@@ -68,8 +84,15 @@ jobs:
           assert compiler.requires==['dinkster-workflow-runtime==26.15.1.post1']
           [entry]=[f for f in compiler.files if f.as_posix()=='dinkster_workflow/workflow.cjs']
           Path('invalid.json').write_text('{}')
+          launcher = 'import sys; sys.path[:0]=["engine/src/dinkster","engine/packages/dinkster-supervisor/shared"]; from workflow_cli import saved_workflow; sys.exit(saved_workflow(sys.argv[1:]))'
+          env={**os.environ,'PATH':'','NODE_OPTIONS':'--require=./missing.cjs','NODE_PATH':'missing'}
           for action in ('check','run'):
               for targets in ([],['n0.n1']):
+                  cmd=[sys.executable,'-I','-c',launcher,action,'invalid.json','--engine','http://127.0.0.1','--project','project']
+                  if targets: cmd+=['--target',*targets]
+                  result=subprocess.run(cmd,env=env,capture_output=True)
+                  assert result.returncode==1 and json.loads(result.stdout)['diagnostics'][0]['code']=='workflow.format',result
+                  print('engine launcher',action,targets,'workflow.format')
                   for digest,code in [(entry.hash.value,'workflow.format'),('wrong','workflow.runtimeUnavailable')]:
                       result=subprocess.run([binary,digest,action,'invalid.json','http://127.0.0.1','project',*targets],env={**os.environ,'PATH':'','NODE_OPTIONS':'--require=./missing.cjs'},capture_output=True)
                       assert result.returncode==1 and json.loads(result.stdout)['diagnostics'][0]['code']==code,result

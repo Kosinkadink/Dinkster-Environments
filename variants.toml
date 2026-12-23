@@ -157,3 +157,54 @@ os = "macos"
 arch = "arm64"
 torch-index = "https://pypi.org/simple"
 cuda = ""
+
+[interpreters.linux-arm64]
+filename = "cpython-3.14.10+20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+sha256 = "90f48337bc3dd4ae6eda81e001e4c981236d403b6b5a07778bbdf94ee423dc00"
+size = 30635900
+executable = "python/bin/python3"
+
+[interpreters.windows-arm64]
+filename = "cpython-3.14.10+20261026-aarch64-pc-windows-msvc-install_only_stripped.tar.gz"
+sha256 = "2b6cf82a67cb99ef0db0932dd69ee24080077add6f98435cea5de850c144327d"
+size = 22285335
+executable = "python/python.exe"
+
+[interpreters.windows-arm64.sqlite]
+size = 1521152
+sha256 = "12e5843d95fe061a523e1bf4f271fa3e711a67ee9afb9bb2b1739343a493f7e8"
+
+[interpreters.windows-arm64.sqlite.toolchain]
+url = "https://files.pythonhosted.org/packages/83/55/ba6235dfcaf5c64524615786031b69af2323ac55242433fc01089badf7bf/ziglang-0.14.1-py3-none-win_arm64.whl"
+size = 79290101
+sha256 = "f9e13d3e3778a850acf20115b0193a9ae0569c5ca2f71c8e690c4110746b6993"
+
+# Qualification only. Publication requires native workflow and update checks.
+[variants.linux-arm64-cpu]
+os = "linux"
+arch = "arm64"
+torch-index = "https://download.pytorch.org/whl/cpu"
+cuda = ""
+
+[variants.linux-arm64-nvidia]
+os = "linux"
+arch = "arm64"
+torch-index = "https://download.pytorch.org/whl/cu132"
+cuda = "cu132"
+minimumDriver = "580"
+minimumComputeCapability = "12.1"
+
+[variants.win-arm64-nvidia]
+os = "windows"
+arch = "arm64"
+torch-index = "https://pypi.nvidia.com/nvtorch_oot"
+cuda = "cu135"
+minimumDriver = "580"
+minimumComputeCapability = "12.1"
+
+[variants.win-arm64-nvidia.base]
+packages = ["torch", "torchvision", "torchaudio", "numpy", "opencv-contrib-python-headless"]
+torch = "2.15.0+cu135"
+torchvision = "0.29.2+cu135"
+torchaudio = "2.11.1+cu135"
+opencv-contrib-python-headless = "5.1.0.95"

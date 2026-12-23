@@ -7,6 +7,7 @@ import ast
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -76,15 +77,26 @@ def worker_protocol(source: Path) -> int:
     raise ValueError("Workers source must declare an integer PROTOCOL_VERSION")
 
 
+def interpreter_key(target: dict) -> str:
+    system = target["os"]
+    if target.get("arch") == "arm64" and system != "macos":
+        return f"{system}-arm64"
+    return system
+
+
 def target_environment(python: str, target: dict) -> dict[str, str]:
     system = target["os"]
     return {
         "implementation_name": "cpython",
         "implementation_version": python,
         "os_name": "nt" if system == "windows" else "posix",
-        "platform_machine": "AMD64"
-        if system == "windows"
-        else target.get("arch", "x86_64"),
+        "platform_machine": {
+            "windows": "AMD64",
+            "windows-arm64": "ARM64",
+            "linux": "x86_64",
+            "linux-arm64": "aarch64",
+            "macos": "arm64",
+        }[interpreter_key(target)],
         "platform_release": "",
         "platform_system": {"windows": "Windows", "linux": "Linux", "macos": "Darwin"}[
             system
@@ -188,7 +200,9 @@ def base_unchanged(
         or previous["interpreter"]["release"] != base["release"]
         or any(
             previous["interpreter"].get(key) != value
-            for key, value in config["interpreters"][target["os"]].items()
+            for key, value in windows_sqlite.interpreter_pin(
+                config, interpreter_key(target)
+            ).items()
         )
         or previous["nvidia"]
         != (
@@ -225,7 +239,7 @@ def base_unchanged(
             f"=={base[name]}"
         ):
             return False
-        if name in ("torch", "torchvision") and (
+        if name in ("torch", "torchvision", "torchaudio") and (
             wheel["index"].rstrip("/") != target["torch-index"].rstrip("/")
         ):
             return False
@@ -312,9 +326,11 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 "--python-platform",
                 {
                     "windows": "x86_64-pc-windows-msvc",
+                    "windows-arm64": "aarch64-pc-windows-msvc",
                     "linux": "x86_64-manylinux_2_28",
+                    "linux-arm64": "aarch64-manylinux_2_28",
                     "macos": "aarch64-apple-darwin",
-                }[target["os"]],
+                }[interpreter_key(target)],
                 *(
                     []
                     if target["torch-index"] == "https://pypi.org/simple"
@@ -325,6 +341,7 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                         "unsafe-best-match",
                     ]
                     if target.get("amd") is not None
+                    or target["torch-index"].startswith("https://pypi.nvidia.com/")
                     else [
                         "--torch-backend",
                         target.get("torch-backend", target["cuda"] or "cpu"),
@@ -383,8 +400,18 @@ def resolve_variant(config: dict, variant: str, lock: dict) -> dict:
                 "source": {
                     "registry": target["torch-index"]
                     if any(
-                        urllib.parse.urlsplit(wheel["url"]).hostname
-                        == urllib.parse.urlsplit(target["torch-index"]).hostname
+                        wheel["url"]
+                        .replace(
+                            "https://download-r2.pytorch.org/",
+                            "https://download.pytorch.org/",
+                            1,
+                        )
+                        .startswith(target["torch-index"].rstrip("/") + "/")
+                        or (
+                            target.get("amd") is not None
+                            and urllib.parse.urlsplit(wheel["url"]).hostname
+                            == urllib.parse.urlsplit(target["torch-index"]).hostname
+                        )
                         for wheel in wheels
                     )
                     else "https://pypi.org/simple"
@@ -404,6 +431,9 @@ def plan(
     major, minor, *_ = (int(part) for part in python.split("."))
     platforms = {
         "windows": ["win_amd64"],
+        "windows-arm64": ["win_arm64"],
+        "linux-arm64": [f"manylinux_2_{n}_aarch64" for n in range(28, 16, -1)]
+        + ["manylinux2014_aarch64", "linux_aarch64"],
         "linux": [f"manylinux_2_{n}_x86_64" for n in range(28, 4, -1)]
         + [
             "manylinux2014_x86_64",
@@ -412,7 +442,7 @@ def plan(
             "linux_x86_64",
         ],
         "macos": list(mac_platforms((14, 0), "arm64")),
-    }[target["os"]]
+    }[interpreter_key(target)]
     tags = list(cpython_tags((major, minor), platforms=platforms)) + list(
         compatible_tags(
             (major, minor), interpreter=f"cp{major}{minor}", platforms=platforms
@@ -443,7 +473,7 @@ def plan(
             ]
         if "source" in dependency:
             candidates = [p for p in candidates if p["source"] == dependency["source"]]
-        if name in ("torch", "torchvision"):
+        if name in ("torch", "torchvision", "torchaudio"):
             candidates = [
                 p
                 for p in candidates
@@ -535,7 +565,7 @@ def plan(
                 **({"source": wheel["source"]} if "source" in wheel else {}),
             }
         )
-    interpreter = dict(config["interpreters"][target["os"]])
+    interpreter = dict(windows_sqlite.interpreter_pin(config, interpreter_key(target)))
     interpreter["release"] = base["release"]
     interpreter["url"] = (
         "https://github.com/astral-sh/python-build-standalone/releases/download/"
@@ -823,9 +853,11 @@ def verify(directory: Path) -> None:
     if manifest_id(manifest) != manifest["id"]:
         raise ValueError("Manifest id does not match its payload")
     host = {"win32": "windows", "linux": "linux", "darwin": "macos"}[sys.platform]
-    if manifest["platform"]["os"] != host:
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
+    if manifest["platform"] != {"os": host, "arch": arch}:
         raise ValueError(
-            "Interpreter verification requires the target operating system"
+            "Interpreter verification requires the target operating system and CPU"
         )
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)

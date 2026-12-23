@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import time
@@ -29,33 +30,6 @@ SOURCE = {
 }
 FIX = "https://sqlite.org/src/info/7c103a0b7d509dce58aa87518e13213451e5f70938ff08aa55accd645e3b2ff3"
 FORUM = "https://sqlite.org/forum/forumpost/f9c68d01e2d7f638"
-TOOLCHAIN = {
-    "url": "https://files.pythonhosted.org/packages/9d/53/"
-    "b15661c6f4442c0e1ec1223c17f7a47e5cc108cb171bbdadbc675479582d/"
-    "ziglang-0.14.1-py3-none-win_amd64.whl",
-    "size": 83574233,
-    "sha256": "e4f7e089a44d5ce34181853a90cdb8456e63c6640f5d44b844a117055326c375",
-}
-FLAGS = [
-    "-target",
-    "x86_64-windows-gnu",
-    "-shared",
-    "-O2",
-    "-s",
-    "-DSQLITE_API=__declspec(dllexport)",
-    "-DSQLITE_DEFAULT_AUTOVACUUM=1",
-    "-DSQLITE_DEFAULT_RECURSIVE_TRIGGERS=1",
-    "-DSQLITE_ENABLE_DBSTAT_VTAB",
-    "-DSQLITE_ENABLE_GEOPOLY",
-    "-DSQLITE_ENABLE_FTS3",
-    "-DSQLITE_ENABLE_FTS3_PARENTHESIS",
-    "-DSQLITE_ENABLE_FTS4",
-    "-DSQLITE_ENABLE_FTS5",
-    "-DSQLITE_ENABLE_MATH_FUNCTIONS",
-    "-DSQLITE_ENABLE_RTREE",
-    "-DSQLITE_OMIT_AUTOINIT",
-    "-DSQLITE_THREADSAFE=1",
-]
 
 # Exact os_win.c changes from the upstream check-in, not a truncate-error retry.
 ZERO_SHARED_MEMORY = """/*
@@ -137,7 +111,20 @@ def probe() -> None:
         ) from error
 
 
-def verify_toolchain() -> None:
+def interpreter_pin(config: dict, key: str) -> dict:
+    row = config["interpreters"][key]
+    if key != "windows-arm64":
+        return row
+    common = config["interpreters"]["windows"]["sqlite"]
+    flags = ["-target", "aarch64-windows-gnu", *common["flags"][2:]]
+    return row | {"sqlite": common | row["sqlite"] | {"flags": flags}}
+
+
+def native_key() -> str:
+    return "windows-arm64" if sysconfig.get_platform() == "win-arm64" else "windows"
+
+
+def verify_toolchain() -> dict:
     """Bind the installed compiler to the exact hash-pinned Windows wheel."""
     if sys.platform != "win32":
         raise ValueError("The Windows SQLite toolchain requires native Windows")
@@ -145,11 +132,14 @@ def verify_toolchain() -> None:
     if spec is None or spec.origin is None:
         raise ValueError("Install the sqlite-build dependency group")
     package = Path(spec.origin).parent
-    with urllib.request.urlopen(TOOLCHAIN["url"], timeout=120) as response:
+    config = tomllib.loads(Path(__file__).with_name("variants.toml").read_text())
+    pin = interpreter_pin(config, native_key())["sqlite"]
+    toolchain = pin["toolchain"]
+    with urllib.request.urlopen(toolchain["url"], timeout=120) as response:
         wheel = response.read()
     if (
-        len(wheel) != TOOLCHAIN["size"]
-        or hashlib.sha256(wheel).hexdigest() != TOOLCHAIN["sha256"]
+        len(wheel) != toolchain["size"]
+        or hashlib.sha256(wheel).hexdigest() != toolchain["sha256"]
     ):
         raise ValueError("Zig 0.14.1 download size/hash mismatch")
     with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
@@ -160,14 +150,15 @@ def verify_toolchain() -> None:
                     raise ValueError(
                         f"Installed Zig differs from pinned wheel: {member.filename}"
                     )
-    print(f"Verified Zig 0.14.1 download SHA-256 {TOOLCHAIN['sha256']}", flush=True)
+    print(f"Verified Zig 0.14.1 download SHA-256 {toolchain['sha256']}", flush=True)
+    return pin
 
 
 def build(output: Path) -> dict:
     """Compile the official, hash-verified amalgamation with the upstream fix."""
     if output.exists():
         raise ValueError("SQLite output must be a new directory")
-    verify_toolchain()
+    pin = verify_toolchain()
     compiler = [sys.executable, "-m", "ziglang"]
     version = subprocess.check_output([*compiler, "version"], text=True).strip()
     if version != "0.14.1":
@@ -201,7 +192,7 @@ def build(output: Path) -> dict:
         ).encode("ascii")
         (work / "sqlite3.c").write_bytes(source.encode("ascii"))
         subprocess.run(
-            [*compiler, "cc", *FLAGS, "sqlite3.c", "-o", "sqlite3.dll"],
+            [*compiler, "cc", *pin["flags"], "sqlite3.c", "-o", "sqlite3.dll"],
             cwd=work,
             check=True,
         )
@@ -214,8 +205,8 @@ def build(output: Path) -> dict:
         "source": SOURCE,
         "fix": FIX,
         "compiler": f"zig {version}",
-        "toolchain": TOOLCHAIN,
-        "flags": FLAGS,
+        "toolchain": pin["toolchain"],
+        "flags": pin["flags"],
         "patchSha256": hashlib.sha256(patch).hexdigest(),
         "patchedSourceSha256": hashlib.sha256(source.encode("ascii")).hexdigest(),
         "filename": "sqlite3.dll",
@@ -266,7 +257,7 @@ def acquire(config_path: Path, output: Path) -> Path:
     if sys.platform != "win32":
         raise ValueError("Windows runtime acquisition requires native Windows")
     config = tomllib.loads(config_path.read_text(encoding="ascii"))
-    interpreter = config["interpreters"]["windows"]
+    interpreter = interpreter_pin(config, native_key())
     expected = interpreter["sqlite"]
     python = output / "python/python.exe"
     if output.exists():

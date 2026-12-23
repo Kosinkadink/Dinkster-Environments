@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Kosinkadink/Dinkster
-          ref: 29525a79bbd39403a1083ad5fdfcbf1a5d744bb6
+          ref: ccd00815cdab8c17d7dd9bbaa4b6ca5efde6e89c
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@v4

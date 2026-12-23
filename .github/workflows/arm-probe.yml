@@ -19,7 +19,10 @@ jobs:
           enable-cache: false
       - shell: bash
         run: |
-          uv run --no-project --python 3.14.10 --with ziglang==0.14.1 python - <<'PY'
+          curl -fsSL 'https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.14.10%2B20261026-aarch64-pc-windows-msvc-install_only_stripped.tar.gz' -o python.tar.gz
+          echo '2b6cf82a67cb99ef0db0932dd69ee24080077add6f98435cea5de850c144327d  python.tar.gz' | sha256sum -c -
+          tar xf python.tar.gz
+          uv run --no-project --python ./python/python.exe --with ziglang==0.14.1 python - <<'PY'
           import platform, tomllib, windows_sqlite as sql
           from pathlib import Path
           print(platform.machine())
@@ -29,4 +32,5 @@ jobs:
           sql.TOOLCHAIN = dict(url=row['url'], size=row['size'], sha256=row['hash'][7:])
           sql.FLAGS[1] = 'aarch64-windows-gnu'
           print(sql.build(Path('sqlite')))
+          sql.install(Path('sqlite'), Path('python/python.exe').resolve())
           PY

@@ -384,48 +384,88 @@ def tools_channel_path(reference: object, public_base_url: str) -> str:
 
 
 def registry_pins(snapshot: dict) -> list[dict]:
-    """Only active releases can start rescans. Unfinished work keeps its own binding."""
-    if not snapshot["revision"] or snapshot.get("complete") is not True:
+    """Retain selected installations and frozen work, never infer a rescan target."""
+    tables = ("releases", "candidates", "activeInstalls")
+    revision = snapshot.get("revision")
+    totals = snapshot.get("totals")
+    if (
+        snapshot.get("complete") is not True
+        or not isinstance(revision, dict)
+        or not all(
+            isinstance(revision.get(service), dict)
+            and isinstance(revision[service].get("commit"), str)
+            and re.fullmatch(r"[a-f0-9]{40}", revision[service]["commit"])
+            for service in ("web", "scanner")
+        )
+        or not isinstance(totals, dict)
+        or not all(
+            isinstance(snapshot.get(k), list) and type(totals.get(k)) is int
+            for k in tables
+        )
+    ):
         raise ValueError("Incomplete deployed registry inventory")
     pins = []
-    for table, field, live, historical in (
-        (
-            "releases",
-            "state",
-            {"active", "pending_scan", "pending_review"},
-            {"blocked", "yanked", "quarantined", "rejected"},
-        ),
-        (
-            "candidates",
-            "status",
-            {"queued", "retrying", "scanning", "review", "promoting"},
-            {"accepted", "rejected"},
-        ),
-    ):
-        if not isinstance(snapshot[table], list):
-            raise ValueError(f"Missing registry {table}")
+    for table in tables:
+        count = 0
         for row in snapshot[table]:
-            state = row[field]
-            if state in historical:
-                continue
-            if state not in live:
-                raise ValueError(f"Unknown registry {field}: {state}")
-            if table == "candidates" and row["kind"] not in ("upload", "rescan"):
-                raise ValueError("Unknown registry candidate kind")
-            kind = row["kind"] if table == "candidates" else "release"
-            consumer = f"registry/{kind}:{state}"
-            binding = row["scan_engine"]
-            bases = row["bases"]
-            if not isinstance(bases, dict):
-                raise ValueError(f"Invalid registry bases: {consumer}")
-            if binding is None:
-                if bases:
-                    raise ValueError(f"Unresolved implicit scan engine: {consumer}")
-                continue
-            if not re.fullmatch(r"[a-f0-9]{40}", binding["commit"]) or not re.fullmatch(
-                r"sha256:[a-f0-9]{64}", binding["manifestDigest"]
+            if (
+                not isinstance(row, dict)
+                or type(row.get("count")) is not int
+                or row["count"] < 1
             ):
-                raise ValueError(f"Invalid registry engine: {consumer}")
+                raise ValueError("Invalid registry group count")
+            count += row["count"]
+            bases = row.get("bases")
+            if not isinstance(bases, dict) or any(
+                not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", variant)
+                or not isinstance(identity, str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", identity)
+                for variant, identity in bases.items()
+            ):
+                raise ValueError("Invalid registry bases")
+            field = "engine" if table == "activeInstalls" else "scan_engine"
+            if field not in row:
+                raise ValueError("Unknown registry engine binding")
+            binding = row[field]
+            if binding is not None and (
+                not isinstance(binding, dict)
+                or not isinstance(binding.get("commit"), str)
+                or not re.fullmatch(r"[a-f0-9]{40}", binding["commit"])
+                or not isinstance(binding.get("manifestDigest"), str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", binding["manifestDigest"])
+            ):
+                raise ValueError("Invalid registry engine")
+            if table == "releases":
+                if row.get("state") not in (
+                    "active",
+                    "blocked",
+                    "yanked",
+                    "quarantined",
+                    "rejected",
+                ):
+                    raise ValueError("Pending or unknown registry release state")
+                # Even an active release records its original scan.
+                continue
+            consumer = "registry/install"
+            if table == "candidates":
+                if row.get("kind") not in ("upload", "rescan"):
+                    raise ValueError("Unknown registry candidate kind")
+                status = row.get("status")
+                if status in ("accepted", "rejected"):
+                    continue
+                if status not in (
+                    "queued",
+                    "retrying",
+                    "scanning",
+                    "review",
+                    "promoting",
+                ):
+                    raise ValueError("Unknown registry candidate status")
+                consumer = f"registry/{row['kind']}:{status}"
+            elif not bases:
+                raise ValueError("Missing active install bases")
+            if binding is None:
+                raise ValueError(f"Missing explicit engine: {consumer}")
             pins.append(
                 {
                     "consumer": consumer,
@@ -436,11 +476,8 @@ def registry_pins(snapshot: dict) -> list[dict]:
                     "bases": bases,
                 }
             )
-            for variant, identity in bases.items():
-                if not re.fullmatch(
-                    r"[a-z0-9]+(?:-[a-z0-9]+)*", variant
-                ) or not re.fullmatch(r"sha256:[a-f0-9]{64}", identity):
-                    raise ValueError(f"Invalid registry base: {consumer}")
+        if count != totals[table]:
+            raise ValueError(f"Incomplete registry groups: {table}")
     return pins
 
 

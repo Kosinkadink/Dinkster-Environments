@@ -30,17 +30,25 @@ all deletion candidates. Compare the report's revision and inventory digest
 with a fresh snapshot under the publication lock. Stop on drift or missing
 coverage. The lock does not serialize registry submissions.
 
-The JSON object contains the deployed `revision`, `complete: true`, and arrays
-`releases` and `candidates`. Group identical bindings. Each release has `state`;
-each candidate has `kind` and `status`. Include `scan_engine` (null or the
-stored `commit` and `manifestDigest`) and `bases` (variant to `baseId`, empty
-for no locks). Exclude credentials, customer data and object keys.
+Require `complete: true`, full deployed `revision.web.commit` and
+`revision.scanner.commit`, and three arrays: `releases`, `candidates` and
+`activeInstalls`. Include independent row counts under `totals` with the same
+three names. Group identical bindings with a positive `count`. Each group has
+`bases` (variant to `baseId`). Exclude credentials, customer data and object
+keys. Never report unknown coverage as an empty array or unknown locks as `{}`.
 
-Every active version can be rescanned, not just the newest. Pending releases
-and unfinished uploads or rescans retain their own bindings. Do not infer a
-rescan's locks from its parent. Terminal candidates and inactive release
-history alone do not pin mirrors. A locked probe without an explicit engine
-requires a separate resolution check and blocks this report.
+- Releases include `state` and original `scan_engine` (null or `commit` and
+  `manifestDigest`). Even active releases record historical scan evidence.
+  Pending release states block review until their work can be accounted for.
+- Candidates include `kind`, `status` and their own `scan_engine`. Accepted
+  and rejected results are history. For a new rescan, explicitly select signed
+  Stable at assignment and record the exact target separately from the original
+  result. All unfinished work retains its assigned engine and its own locks
+  until completion, even if Stable advances. Use `{}` for known lock-free work.
+  Never inherit a parent binding or substitute a channel for a missing target.
+- Active installations include the actual selected `engine` (`commit` and
+  `manifestDigest`) and nonempty selected `bases`. Inventory these separately;
+  neither release visibility nor an elapsed scan date establishes installation.
 
 The `release-retention` artifact is a mirror-only report. It cannot authorize
 the combined GitHub and bucket pruner. Recheck active builds and shared dev

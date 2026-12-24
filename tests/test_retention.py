@@ -2434,7 +2434,51 @@ def signed_store(retention_store, monkeypatch):
 
 @pytest.fixture
 def registry_inventory():
-    return {"revision": "a" * 40, "complete": True, "releases": [], "candidates": []}
+    return {
+        "revision": {"web": {"commit": "a" * 40}, "scanner": {"commit": "b" * 40}},
+        "complete": True,
+        "totals": {"releases": 0, "candidates": 0, "activeInstalls": 0},
+        "releases": [],
+        "candidates": [],
+        "activeInstalls": [],
+    }
+
+
+def test_registry_coverage_cannot_be_inferred_from_release_history(registry_inventory):
+    for key in ("complete", "activeInstalls", "totals"):
+        incomplete = registry_inventory.copy()
+        del incomplete[key]
+        with pytest.raises(ValueError, match="Incomplete deployed"):
+            retention.registry_pins(incomplete)
+    registry_inventory["totals"]["candidates"] = 1
+    with pytest.raises(ValueError, match="Incomplete registry groups: candidates"):
+        retention.registry_pins(registry_inventory)
+    registry_inventory["revision"]["web"]["commit"] = None
+    with pytest.raises(ValueError, match="Incomplete deployed"):
+        retention.registry_pins(registry_inventory)
+
+
+def test_rescan_keeps_its_frozen_target_only_while_unfinished(registry_inventory):
+    candidate = {
+        "count": 1,
+        "kind": "rescan",
+        "status": "queued",
+        "bases": {},
+        "scan_engine": {"commit": "e" * 40, "manifestDigest": "sha256:" + "f" * 64},
+    }
+    registry_inventory["candidates"] = [candidate]
+    registry_inventory["totals"]["candidates"] = 1
+    (pin,) = retention.registry_pins(registry_inventory)
+    assert (pin["commit"], pin["identity"], pin["bases"]) == (
+        "e" * 40,
+        "sha256:" + "f" * 64,
+        {},
+    )
+    candidate["status"] = "accepted"
+    assert not retention.registry_pins(registry_inventory)
+    candidate["status"] = "unknown"
+    with pytest.raises(ValueError, match="candidate status"):
+        retention.registry_pins(registry_inventory)
 
 
 @pytest.mark.parametrize(
@@ -2449,6 +2493,9 @@ def registry_inventory():
         "commit",
         "lock",
         "implicit",
+        "install",
+        "install-lock",
+        "install-engine",
     ],
 )
 def test_pack_and_registry_consumers_need_indexed_engine_and_older_base(
@@ -2517,52 +2564,95 @@ def test_pack_and_registry_consumers_need_indexed_engine_and_older_base(
             "wheel": wheel,
         }
     ]
-    if damage in ("registry", "commit", "lock", "implicit"):
+    if damage in (
+        "registry",
+        "commit",
+        "lock",
+        "implicit",
+        "install",
+        "install-lock",
+        "install-engine",
+    ):
         pins = []
         binding = {
             "commit": "d" * 40 if damage == "commit" else engine["commit"],
             "manifestDigest": "sha256:" + digest,
         }
         registry_inventory["releases"] = [
-            {"state": "active", "scan_engine": binding, "bases": {}},
-            {"state": "yanked", "scan_engine": None, "bases": {"linux-cpu": identity}},
+            {
+                "count": 5,
+                "state": "active",
+                "scan_engine": dict(binding, commit="a" * 40),
+                "bases": {"linux-cpu": "sha256:" + "f" * 64},
+            },
+            {
+                "count": 1,
+                "state": "active",
+                "scan_engine": None,
+                "bases": {"linux-cpu": identity},
+            },
         ]
+        registry_inventory["totals"].update(releases=6, candidates=2)
         registry_inventory["candidates"] = [
             {
+                "count": 1,
                 "kind": "rescan",
-                "status": "retrying",
+                "status": "accepted" if damage.startswith("install") else "retrying",
                 "scan_engine": None if damage == "implicit" else binding,
-                "bases": {
+                "bases": {}
+                if damage == "implicit"
+                else {
                     "linux-cpu": "sha256:" + "f" * 64 if damage == "lock" else identity
                 },
             },
             {
+                "count": 1,
                 "kind": "upload",
                 "status": "accepted",
                 "scan_engine": None,
                 "bases": {"linux-cpu": identity},
             },
         ]
+        if damage.startswith("install"):
+            registry_inventory["totals"]["activeInstalls"] = 1
+            registry_inventory["activeInstalls"] = [
+                {
+                    "count": 1,
+                    "engine": None if damage == "install-engine" else binding,
+                    "bases": {}
+                    if damage == "install-lock"
+                    else {"linux-cpu": identity},
+                }
+            ]
     monkeypatch.setattr(retention, "consumer_pins", lambda **kw: {"pins": pins})
-    if damage not in (None, "registry"):
-        with pytest.raises(
-            ValueError,
-            match="engine index row|GitHub assets|indexed base|implicit scan engine",
-        ):
+    if damage not in (None, "registry", "install"):
+        reason = {
+            "missing": "engine index row",
+            "duplicate": "engine index row",
+            "commit": "engine index row",
+            "asset": "GitHub assets",
+            "base": "indexed base",
+            "lock": "indexed base",
+            "implicit": "Missing explicit engine: registry/rescan",
+            "install-engine": "Missing explicit engine: registry/install",
+            "install-lock": "Missing active install bases",
+        }[damage]
+        with pytest.raises(ValueError, match=reason):
             plan(bucket, "bucket", policy)
     else:
         report = plan(bucket, "bucket", policy)
         assert not report["unresolvedConsumerPins"]
         assert {path, paths[0]} <= set(report["keep"])
         assert paths[1] not in report["keep"]
-        if damage == "registry":
+        if damage in ("registry", "install"):
+            consumer = (
+                "registry/install"
+                if damage == "install"
+                else "registry/rescan:retrying"
+            )
             assert [
                 (p["consumer"], p["paths"]) for p in report["consumerProtection"]
-            ] == [
-                ("registry/release:active", [path]),
-                ("registry/rescan:retrying", [path]),
-                ("registry/rescan:retrying", [paths[0]]),
-            ]
+            ] == [(consumer, [path]), (consumer, [paths[0]])]
     assert bucket.writes == 0
 
 

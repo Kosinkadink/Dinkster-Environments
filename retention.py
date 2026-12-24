@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import blake3
 from botocore.exceptions import ClientError
@@ -81,12 +81,9 @@ def consumer_pins(*, mirror_only: bool = False) -> dict:
     """Read current public consumer inputs, never a cached last-good pin set."""
     sources = {}
 
-    def source(repository: str, path: str) -> bytes:
-        ref = (
-            "feature/node-declaration"
-            if mirror_only and repository == "Dinkster"
-            else "main"
-        )
+    def source(repository: str, path: str, ref: str = "main") -> bytes:
+        if mirror_only and repository == "Dinkster":
+            ref = "feature/node-declaration"
         endpoint = f"repos/Kosinkadink/{repository}/contents/{path}?ref={ref}"
         data = subprocess.check_output(
             ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", endpoint],
@@ -181,8 +178,32 @@ def consumer_pins(*, mirror_only: bool = False) -> dict:
                 "identity": "sha256:" + identity,
             }
         )
-    # Nodes and published pack locks fetch GitHub assets, not their R2 copies.
+    # Pack preparation and proposal intake resolve GitHub tags through R2 first.
     if mirror_only:
+        for ref in ("main", "feature/node-declaration"):
+            project = tomllib.loads(
+                source("dinkster-nodes", "pyproject.toml", ref).decode()
+            )
+            tool = project["tool"]
+            published = (
+                tool["uv"]["sources"]
+                if ref == "main"
+                else tool["dinkster"]["published"]
+            )
+            for package in ("dinkster", "dinkster-api"):
+                url = unquote(published[package]["url"])
+                tag = engine_release(url)
+                if not tag:
+                    raise ValueError(f"Missing indexed engine pin: {ref}:{package}")
+                pins.append(
+                    {
+                        "consumer": f"dinkster-nodes/{ref}:{package}",
+                        "repository": "Kosinkadink/Dinkster",
+                        "scope": "engine",
+                        "tag": tag,
+                        "wheel": url.rsplit("/", 1)[1],
+                    }
+                )
         for name, ref in registered.get("inFlightMirrors", {}).items():
             scope = ref["scope"]
             if scope not in ("base", "engine", "tools") or not re.fullmatch(
@@ -362,6 +383,90 @@ def tools_channel_path(reference: object, public_base_url: str) -> str:
     return f"tools/{label}"
 
 
+def indexed_dependencies(
+    pins: list[dict], metadata: dict[str, bytes], releases: list[dict]
+) -> list[dict]:
+    """Replay pack consumers' tag and base lookups before selecting deletions."""
+    bases = []
+    for pin in pins:
+        if pin.get("scope") != "engine":
+            continue
+        tag = pin.get("tag")
+        matches = []
+        for row in json.loads(metadata["engine/index.json"]):
+            if tag is None:
+                if pin["identity"] == "sha256:" + row["sha256"]:
+                    matches.append(row)
+                continue
+            label = row.get("label")
+            name = f"{label}-{row['sha256'][:8]}" if label else row["commit"]
+            candidate = f"v{row['version']}" if tag.startswith("v") else f"main-{name}"
+            if candidate == tag:
+                matches.append(row)
+        target = tag or pin["identity"]
+        if len(matches) != 1:
+            raise ValueError(
+                f"{pin['consumer']}: expected one engine index row for {target}"
+            )
+        row = matches[0]
+        path = row["path"]
+        data = metadata[path + "/release-manifest.json"]
+        engine = json.loads(data)
+        name = (
+            f"{row['label']}-{row['sha256'][:8]}" if row.get("label") else row["sha256"]
+        )
+        if (
+            path != f"engine/{name}"
+            or hashlib.sha256(data).hexdigest() != row["sha256"]
+            or any(engine.get(k) != row.get(k) for k in ("version", "commit", "label"))
+        ):
+            raise ValueError(f"Engine index differs from manifest: {path}")
+        if tag is not None:
+            (release,) = [
+                r for r in releases if r["tag_name"] == tag and not r["draft"]
+            ]
+            assets = {
+                (a["name"], a["size"], a.get("digest")) for a in release["assets"]
+            }
+            artifacts = engine["artifacts"]
+            if sum(a["name"] == pin["wheel"] for a in artifacts) != 1 or any(
+                (a["name"], a["size"], "sha256:" + a["sha256"]) not in assets
+                for a in artifacts
+            ):
+                raise ValueError(f"GitHub assets differ from indexed engine: {tag}")
+        if not engine["dependencies"]:
+            raise ValueError(f"Missing dependency bases: {target}")
+        for variant, dependency in engine["dependencies"].items():
+            identity = dependency["base"]
+            index = json.loads(metadata[f"base/{variant}/index.json"])
+            rows = [r for r in index if r["id"] == identity]
+            selected = [r for r in rows if r.get("label") is not None] or rows
+            if len(selected) != 1:
+                raise ValueError(f"Expected one indexed base: {target}/{variant}")
+            base = selected[0]
+            prefix = f"base/{variant}/{base.get('label', identity[7:])}"
+            manifest = json.loads(metadata[prefix + "/manifest.json"])
+            if (
+                base["path"] != prefix
+                or manifest["id"] != identity
+                or manifest.get("label") != base.get("label")
+                or manifest["workerProtocol"] != engine["workerProtocol"]
+            ):
+                raise ValueError(
+                    f"Base index differs from manifest: {target}/{variant}"
+                )
+            bases.append(
+                {
+                    "consumer": pin["consumer"],
+                    "repository": "Kosinkadink/Dinkster-Environments",
+                    "variant": variant,
+                    "identity": identity,
+                    "path": prefix,
+                }
+            )
+    return bases
+
+
 def pinned_publications(
     entries: list[dict], pins: list[dict]
 ) -> tuple[set[str], list[dict]]:
@@ -384,7 +489,7 @@ def pinned_publications(
             )
             and all(
                 entry[field] == pin[field]
-                for field in ("tag", "identity", "variant", "scope", "label")
+                for field in ("tag", "identity", "variant", "scope", "label", "path")
                 if field in pin
             )
         ]
@@ -669,7 +774,7 @@ def inventory(client, bucket: str) -> tuple[dict[str, dict], dict[str, bytes]]:
         or (key.startswith("engine/") and key.endswith("/release-manifest.json"))
         or (key.startswith("tools/") and key.endswith("/tools-manifest.json"))
         or (key.startswith("tools/") and key.endswith("/SHA256SUMS"))
-        or key == "tools/index.json"
+        or key in ("engine/index.json", "tools/index.json")
         or (
             key.startswith("base/") and key.endswith(("/manifest.json", "/extras.json"))
         )
@@ -1183,7 +1288,12 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
         for key, data in metadata.items()
         if key.startswith("channels/")
     ]
-    pinned, unresolved = pinned_publications(entries, consumers["pins"])
+    pins = consumers["pins"]
+    if mirror_only:
+        pins = pins + indexed_dependencies(
+            pins, metadata, releases["Kosinkadink/Dinkster"]
+        )
+    pinned, unresolved = pinned_publications(entries, pins)
     selection = select_publications(
         [entry for entry in entries if entry["scope"] != "tools"],
         channels,
@@ -1373,7 +1483,7 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
         "consumerPins": consumers,
         "consumerProtection": [
             {**pin, "paths": sorted(pinned_publications(entries, [pin])[0])}
-            for pin in consumers["pins"]
+            for pin in pins
         ],
         "unresolvedConsumerPins": unresolved,
         "engineDeletionEnabled": policy.get("engineDeletionEnabled") is True,

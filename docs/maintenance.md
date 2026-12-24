@@ -14,8 +14,16 @@ Register additional active builds in `consumer-pins.json` under `inFlightMirrors
 by consumer name with `scope` (`engine`, `tools` or `base`) and the publication's
 `identity` (`sha256:` plus 64 lowercase hex digits). Remove the pin when the
 build retires or a channel takes over. Revisit rollback windows before onboarding
-external users. GitHub-only pack locks and historical test references do not
-require R2 copies.
+external users. A GitHub asset URL alone does not establish independence from R2.
+Pack preparation and proposal intake on both dinkster-nodes targets resolve
+the engine tag through the mirror index before fetching GitHub assets. Retain
+the indexed manifest and its selected bases even after the channel advances.
+
+Before cleanup, run both resolvers against the proposed remaining indexes for
+active PRs too. Check registry admission and rescan bindings by exact engine
+commit, manifest digest and base IDs. Register outstanding inputs above; stop
+if the active binding inventory is unavailable or a lookup fails. Direct lock
+downloads that never consult mirror metadata need no R2 copy.
 
 The `release-retention` artifact is a mirror-only report. It cannot authorize
 the combined GitHub and bucket pruner. Recheck active builds and shared dev

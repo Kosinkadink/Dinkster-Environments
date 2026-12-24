@@ -1097,6 +1097,14 @@ def test_public_pin_sources_are_required_and_validated(
     def read(args, **kwargs):
         repository = args[-1].split("/")[2]
         if repository == "dinkster-nodes":
+            if args[-1].endswith("?ref=feature/node-declaration"):
+                return (
+                    project
+                    + b"\n"
+                    + project.replace(
+                        b"tool.uv.sources", b"tool.dinkster.published"
+                    ).replace(b"main-live", b"v1.0.0")
+                )
             return project
         return json.dumps(documents[repository]).encode()
 
@@ -1110,7 +1118,9 @@ def test_public_pin_sources_are_required_and_validated(
             "next": {"scope": "tools", "identity": "sha256:" + "e" * 64}
         }
         mirrors = retention.consumer_pins(mirror_only=True)
-        assert mirrors["pins"] == result["pins"][:3] + [
+        assert [p for p in mirrors["pins"] if "wheel" not in p] == result["pins"][
+            :3
+        ] + [
             {
                 "consumer": "next",
                 "repository": "Kosinkadink/Dinkster",
@@ -1118,6 +1128,14 @@ def test_public_pin_sources_are_required_and_validated(
                 "identity": "sha256:" + "e" * 64,
             }
         ]
+        assert {(p["consumer"], p["tag"]) for p in mirrors["pins"] if "wheel" in p} == {
+            (f"dinkster-nodes/{branch}:{package}", tag)
+            for branch, tag in (
+                ("main", "main-live"),
+                ("feature/node-declaration", "v1.0.0"),
+            )
+            for package in ("dinkster", "dinkster-api")
+        }
         assert (
             "repos/Kosinkadink/Dinkster/contents/scripts/base_bundles.json"
             "?ref=feature/node-declaration" in mirrors["sources"]
@@ -2404,6 +2422,86 @@ def signed_store(retention_store, monkeypatch):
             dict(payload, channel=channel), channel, key
         )
     return bucket, policy, paths, github, key
+
+
+@pytest.mark.parametrize("damage", [None, "missing", "duplicate", "asset", "base"])
+def test_pack_github_pin_needs_indexed_engine_and_older_base(
+    base_retention_store, monkeypatch, damage
+):
+    bucket, _, paths, alias, releases, _ = base_retention_store
+    policy = json.loads((Path(__file__).parents[1] / "retention.json").read_bytes())
+    policy["verifiedAliasPaths"] = [alias]
+    channel = read_channel(bucket.data["channels/nightly.json"])
+    bucket.data["channels/stable.json"] = channel_json(
+        dict(channel, channel="stable"), "stable"
+    )
+    index = json.loads(bucket.data["base/linux-cpu/index.json"])
+    for row in index:
+        row["id"] = json.loads(bucket.data[row["path"] + "/manifest.json"])["id"]
+    identity = index[-1]["id"]
+    if damage == "base":
+        index[-1]["id"] = "sha256:" + "0" * 64
+    bucket.data["base/linux-cpu/index.json"] = json.dumps(index).encode()
+    wheel = "dinkster-1.0.0.dev2-py3-none-any.whl"
+    sha = hashlib.sha256(b"payload").hexdigest()
+    engine = {
+        "repository": "Kosinkadink/Dinkster",
+        "label": "2026-12-20-1.0.0.dev2",
+        "version": "1.0.0.dev2",
+        "commit": "c" * 40,
+        "workerProtocol": 11,
+        "workspaceWheels": [wheel],
+        "artifacts": [{"name": wheel, "size": 7, "sha256": sha}],
+        "dependencies": {"linux-cpu": {"base": identity}},
+    }
+    data = json.dumps(engine).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    name = engine["label"] + "-" + digest[:8]
+    tag, path = "main-" + name, "engine/" + name
+    bucket.data[path + "/release-manifest.json"] = data
+    bucket.data[path + "/" + wheel] = b"payload"
+    bucket.data[path + "/SHA256SUMS"] = b"checksums"
+    row = {k: engine[k] for k in ("version", "label", "commit")} | {
+        "sha256": digest,
+        "path": path,
+    }
+    bucket.data["engine/index.json"] = json.dumps(
+        [row] * {"missing": 0, "duplicate": 2}.get(damage, 1)
+    ).encode()
+    releases[tag] = {
+        "tag_name": tag,
+        "id": 50,
+        "prerelease": True,
+        "draft": False,
+        "assets": [
+            {
+                "name": wheel,
+                "size": 7,
+                "digest": "sha256:" + ("0" * 64 if damage == "asset" else sha),
+            }
+        ],
+    }
+    pins = [
+        {
+            "consumer": "nodes",
+            "scope": "engine",
+            "repository": "Kosinkadink/Dinkster",
+            "tag": tag,
+            "wheel": wheel,
+        }
+    ]
+    monkeypatch.setattr(retention, "consumer_pins", lambda **kw: {"pins": pins})
+    if damage:
+        with pytest.raises(
+            ValueError, match="engine index row|GitHub assets|indexed base"
+        ):
+            plan(bucket, "bucket", policy)
+    else:
+        report = plan(bucket, "bucket", policy)
+        assert not report["unresolvedConsumerPins"]
+        assert {path, paths[0]} <= set(report["keep"])
+        assert paths[1] not in report["keep"]
+    assert bucket.writes == 0
 
 
 def test_mirror_report_cannot_delete_github_history(retention_store, monkeypatch):

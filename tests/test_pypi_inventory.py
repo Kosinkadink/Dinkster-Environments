@@ -13,7 +13,13 @@ from bundles import manifest_id
 
 def report() -> dict:
     entries = [
-        {"path": "engine/current", "scope": "engine", "tag": "v1.1.0", "releaseId": 1},
+        {
+            "path": "engine/current",
+            "scope": "engine",
+            "tag": "main-current",
+            "releaseId": 1,
+            "commit": "c" * 40,
+        },
         {
             "path": "base/linux/current",
             "scope": "base",
@@ -35,13 +41,23 @@ def report() -> dict:
     }
 
 
-@pytest.mark.parametrize("changed_identity", [None, "engine", "base", "tools"])
+@pytest.mark.parametrize(
+    "changed_identity", [None, "engine", "base", "tools", "pin", "missing", "pair"]
+)
 def test_build_inventory_collects_retained_and_current_pins(
     monkeypatch, changed_identity, tmp_path
 ) -> None:
     engine = {
         "format": "dinkster.engine/1",
-        "workspaceWheels": ["dinkster-1.0.0.dev1-py3-none-any.whl"],
+        "repository": pypi_inventory.ENGINE_REPOSITORY,
+        "commit": "c" * 40,
+        "version": "1.0.0.dev1",
+        "workspaceWheels": [
+            "dinkster-1.0.0.dev1-py3-none-any.whl",
+            "dinkster_engine-1.0.0.dev1-py3-none-any.whl",
+            "dinkster_api-1.0.0.dev1-py3-none-any.whl",
+            "dinkster_supervisor-0.4.0.dev2-py3-none-any.whl",
+        ],
         "frontend": {"version": "0.8.0.dev3"},
         "dependencies": {
             "linux": {
@@ -63,9 +79,19 @@ def test_build_inventory_collects_retained_and_current_pins(
         ("Kosinkadink/Dinkster-Environments", 2, "manifest.json"): base,
         (pypi_inventory.ENGINE_REPOSITORY, 3, "tools-manifest.json"): {
             "format": "dinkster.tools/1",
+            "repository": pypi_inventory.ENGINE_REPOSITORY,
+            "commit": "c" * 40,
+            "label": "2026-11-01-0.4.0.dev2",
+            "artifacts": [{"name": "tools.zip"}],
             "version": "0.4.0.dev2",
         },
     }
+    tools = json.dumps(
+        assets[pypi_inventory.ENGINE_REPOSITORY, 3, "tools-manifest.json"]
+    ).encode()
+    digest = hashlib.sha256(tools).hexdigest()
+    label = "2026-11-01-0.4.0.dev2-" + digest[:8]
+    tag = "tools-" + label
     files = {
         (pypi_inventory.ENGINE_REPOSITORY, "scripts/release_sources.json"): {
             "version": "1.0.0.dev6"
@@ -81,8 +107,19 @@ def test_build_inventory_collects_retained_and_current_pins(
         ("Kosinkadink/dinkster-nodes", "uv.lock"): {"text": "package = []\n"},
         (
             pypi_inventory.DESKTOP_REPOSITORY,
-            "packages/desktop/src/backend-release.json",
-        ): {"version": "1.0.0.dev1"},
+            "packages/desktop/src/environment-tools-release.json",
+        ): {
+            "repository": pypi_inventory.ENGINE_REPOSITORY,
+            "commit": "c" * 40,
+            "releaseTag": tag,
+            "label": label,
+            "artifacts": [{"name": "tools.zip"}],
+            "manifest": {
+                "name": "tools-manifest.json",
+                "size": len(tools),
+                "sha256": digest if changed_identity != "pin" else "0" * 64,
+            },
+        },
     }
     monkeypatch.setattr(
         pypi_inventory,
@@ -102,6 +139,13 @@ def test_build_inventory_collects_retained_and_current_pins(
     )
 
     retained = report()
+    retained["publications"][2]["tag"] = (
+        tag if changed_identity != "missing" else "other"
+    )
+    if changed_identity == "pair":
+        engine["workspaceWheels"][-1] = (
+            "dinkster_supervisor-0.4.0.dev3-py3-none-any.whl"
+        )
     for entry in retained["publications"]:
         repository = (
             "Kosinkadink/Dinkster-Environments"
@@ -122,7 +166,7 @@ def test_build_inventory_collects_retained_and_current_pins(
         if entry["scope"] == changed_identity:
             entry["identity"] = "sha256:" + "0" * 64
     if changed_identity:
-        with pytest.raises(ValueError, match="Invalid .* manifest"):
+        with pytest.raises(ValueError, match="Desktop|Invalid .* manifest"):
             pypi_inventory.build_inventory(retained)
         return
     retained["retainedIncompletePublications"] = [
@@ -147,6 +191,16 @@ def test_build_inventory_collects_retained_and_current_pins(
     ]
     retained["keep"].append("engine/interrupted")
     inventory = pypi_inventory.build_inventory(retained)
+    assert {
+        (pin["project"], pin["version"])
+        for pin in inventory["pins"]
+        if pin["source"] == "consumer:desktop-tools"
+    } >= {
+        ("dinkster", "1.0.0.dev1"),
+        ("dinkster-engine", "1.0.0.dev1"),
+        ("dinkster-api", "1.0.0.dev1"),
+        ("dinkster-supervisor", "0.4.0.dev2"),
+    }
 
     assert {pin["project"] for pin in inventory["pins"]} == {
         "dinkster",

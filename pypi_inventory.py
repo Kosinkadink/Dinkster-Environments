@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -120,6 +121,13 @@ def build_inventory(report: dict[str, Any]) -> dict[str, Any]:
     sources: list[dict[str, str]] = []
     coverage: dict[str, list[str]] = {kind: [] for kind in REQUIRED_SOURCE_KINDS}
     pins: list[dict[str, str]] = []
+    desktop_path = "packages/desktop/src/environment-tools-release.json"
+    desktop = github_file(DESKTOP_REPOSITORY, desktop_path)
+    pin = json.loads(desktop)
+    if not re.fullmatch(r"[0-9a-f]{40}", pin["commit"]):
+        raise ValueError("Invalid Desktop tools commit")
+    paired_engines = []
+    desktop_tools = []
 
     for directory, entry in incomplete.items():
         objects = entry["objects"]
@@ -145,10 +153,17 @@ def build_inventory(report: dict[str, Any]) -> dict[str, Any]:
                 name, version, _, _ = parse_wheel_filename(filename)
                 add_wheel(pins, identifier, str(name), str(version))
 
-    for entry in kept:
+    # A new Stable can move the channel before Desktop updates its tools.
+    for entry in entries.values():
         if entry["scope"] != "engine":
             continue
+        if entry["path"] not in report["keep"] and entry["commit"] != pin["commit"]:
+            continue
         data, manifest = release_manifest(entry)
+        if entry["commit"] != manifest["commit"]:
+            raise ValueError("Engine commit differs from release manifest")
+        if manifest.get("commit") == pin["commit"]:
+            paired_engines.append(manifest)
         identifier = "engine:" + entry["tag"]
         sources.append(
             source(identifier, "retained-engine-manifest", entry["tag"], data)
@@ -199,6 +214,42 @@ def build_inventory(report: dict[str, Any]) -> dict[str, Any]:
             )
             coverage["retained-tools-manifest"].append(identifier)
             add_wheel(pins, identifier, "dinkster-supervisor", manifest["version"])
+            if entry["tag"] == pin["releaseTag"]:
+                if (
+                    pin["repository"] != ENGINE_REPOSITORY
+                    or manifest["repository"] != ENGINE_REPOSITORY
+                    or manifest["commit"] != pin["commit"]
+                    or pin["manifest"]["name"] != "tools-manifest.json"
+                    or pin["manifest"]["size"] != len(data)
+                    or pin["manifest"]["sha256"] != hashlib.sha256(data).hexdigest()
+                    or pin["label"] != manifest["label"] + "-" + entry["identity"][7:15]
+                    or pin["releaseTag"] != "tools-" + pin["label"]
+                    or pin["artifacts"] != manifest["artifacts"]
+                ):
+                    raise ValueError("Desktop tools pin differs from verified manifest")
+                desktop_tools.append(manifest["version"])
+
+    if len(desktop_tools) != 1 or len(paired_engines) != 1:
+        raise ValueError("Missing or ambiguous Desktop tools and engine pair")
+    # The supervisor and engine use independent version sequences.
+    engine = paired_engines[0]
+    expected = {
+        "dinkster": engine["version"],
+        "dinkster-api": engine["version"],
+        "dinkster-engine": engine["version"],
+        "dinkster-supervisor": desktop_tools[0],
+    }
+    wheels = [parse_wheel_filename(name) for name in engine["workspaceWheels"]]
+    if (
+        engine["repository"] != ENGINE_REPOSITORY
+        or len(wheels) != len(expected)
+        or {name: str(version) for name, version, _, _ in wheels} != expected
+    ):
+        raise ValueError("Desktop engine wheels differ from the verified tools pair")
+    identifier = "consumer:desktop-tools"
+    sources.append(source(identifier, "current-consumer-pin", desktop_path, desktop))
+    coverage["current-consumer-pin"].append(identifier)
+    add_manifest_wheels(pins, identifier, engine)
 
     for repository, path in (
         (ENGINE_REPOSITORY, "scripts/release_sources.json"),
@@ -227,20 +278,6 @@ def build_inventory(report: dict[str, Any]) -> dict[str, Any]:
         document = tomllib.loads(data.decode())
         for package in document["package"]:
             add_wheel(pins, identifier, package["name"], package["version"])
-    desktop = github_file(
-        DESKTOP_REPOSITORY, "packages/desktop/src/backend-release.json"
-    )
-    identifier = "consumer:desktop-backend"
-    sources.append(
-        source(
-            identifier,
-            "current-consumer-pin",
-            "Dinkster-Desktop/backend-release.json",
-            desktop,
-        )
-    )
-    coverage["current-consumer-pin"].append(identifier)
-    add_wheel(pins, identifier, "dinkster", json.loads(desktop)["version"])
     if any(not coverage[kind] for kind in coverage):
         raise ValueError("Required retained publication class is unavailable")
     return {

@@ -1094,18 +1094,19 @@ def test_public_pin_sources_are_required_and_validated(
             b"https://github.com/Kosinkadink/Dinkster/", b"https://attacker.invalid/"
         )
 
+    projects = {
+        "main": project,
+        "feature/node-declaration": project
+        + b"\n"
+        + project.replace(b"tool.uv.sources", b"tool.dinkster.published").replace(
+            b"main-live", b"v1.0.0"
+        ),
+    }
+
     def read(args, **kwargs):
         repository = args[-1].split("/")[2]
         if repository == "dinkster-nodes":
-            if args[-1].endswith("?ref=feature/node-declaration"):
-                return (
-                    project
-                    + b"\n"
-                    + project.replace(
-                        b"tool.uv.sources", b"tool.dinkster.published"
-                    ).replace(b"main-live", b"v1.0.0")
-                )
-            return project
+            return projects[args[-1].split("?ref=")[1]]
         return json.dumps(documents[repository]).encode()
 
     monkeypatch.setattr(retention.subprocess, "check_output", read)
@@ -1136,6 +1137,13 @@ def test_public_pin_sources_are_required_and_validated(
             )
             for package in ("dinkster", "dinkster-api")
         }
+        projects["main"] = projects["feature/node-declaration"]
+        integrated = retention.consumer_pins(mirror_only=True)
+        assert {
+            p["wheel"]: p["tag"]
+            for p in integrated["pins"]
+            if p["consumer"].startswith("dinkster-nodes/main:")
+        } == {"dinkster.whl": "v1.0.0", "dinkster-api.whl": "v1.0.0"}
         assert (
             "repos/Kosinkadink/Dinkster/contents/scripts/base_bundles.json"
             "?ref=feature/node-declaration" in mirrors["sources"]

@@ -186,9 +186,9 @@ def consumer_pins(*, mirror_only: bool = False) -> dict:
             )
             tool = project["tool"]
             published = (
-                tool["uv"]["sources"]
-                if ref == "main"
-                else tool["dinkster"]["published"]
+                tool["dinkster"]["published"]
+                if "published" in tool.get("dinkster", {})
+                else tool["uv"]["sources"]
             )
             for package in ("dinkster", "dinkster-api"):
                 url = unquote(published[package]["url"])

@@ -450,6 +450,11 @@ def registry_pins(snapshot: dict) -> list[dict]:
             if table == "candidates":
                 if row.get("kind") not in ("upload", "rescan"):
                     raise ValueError("Unknown registry candidate kind")
+                if row["kind"] == "rescan" and (
+                    "rescan_channel" not in row
+                    or row["rescan_channel"] not in (None, "stable")
+                ):
+                    raise ValueError("Unknown registry rescan channel")
                 status = row.get("status")
                 if status in ("accepted", "rejected"):
                     continue
@@ -461,6 +466,9 @@ def registry_pins(snapshot: dict) -> list[dict]:
                     "promoting",
                 ):
                     raise ValueError("Unknown registry candidate status")
+                if row["kind"] == "rescan" and row["rescan_channel"] is None:
+                    # Static checks can carry the original scan's engine as evidence.
+                    continue
                 consumer = f"registry/{row['kind']}:{status}"
             elif not bases:
                 raise ValueError("Missing active install bases")

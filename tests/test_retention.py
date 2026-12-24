@@ -2468,6 +2468,14 @@ def test_rescan_keeps_its_frozen_target_only_while_unfinished(registry_inventory
     }
     registry_inventory["candidates"] = [candidate]
     registry_inventory["totals"]["candidates"] = 1
+    with pytest.raises(ValueError, match="rescan channel"):
+        retention.registry_pins(registry_inventory)
+    candidate["rescan_channel"] = "nightly"
+    with pytest.raises(ValueError, match="rescan channel"):
+        retention.registry_pins(registry_inventory)
+    candidate["rescan_channel"] = None
+    assert not retention.registry_pins(registry_inventory)
+    candidate["rescan_channel"] = "stable"
     (pin,) = retention.registry_pins(registry_inventory)
     assert (pin["commit"], pin["identity"], pin["bases"]) == (
         "e" * 40,
@@ -2596,7 +2604,8 @@ def test_pack_and_registry_consumers_need_indexed_engine_and_older_base(
         registry_inventory["candidates"] = [
             {
                 "count": 1,
-                "kind": "rescan",
+                "kind": "rescan" if damage == "implicit" else "upload",
+                "rescan_channel": "stable" if damage == "implicit" else None,
                 "status": "accepted" if damage.startswith("install") else "retrying",
                 "scan_engine": None if damage == "implicit" else binding,
                 "bases": {}
@@ -2648,7 +2657,7 @@ def test_pack_and_registry_consumers_need_indexed_engine_and_older_base(
             consumer = (
                 "registry/install"
                 if damage == "install"
-                else "registry/rescan:retrying"
+                else "registry/upload:retrying"
             )
             assert [
                 (p["consumer"], p["paths"]) for p in report["consumerProtection"]

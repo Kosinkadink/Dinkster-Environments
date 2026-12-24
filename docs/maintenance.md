@@ -41,11 +41,14 @@ keys. Never report unknown coverage as an empty array or unknown locks as `{}`.
   `manifestDigest`). Even active releases record historical scan evidence.
   Pending release states block review until their work can be accounted for.
 - Candidates include `kind`, `status` and their own `scan_engine`. Accepted
-  and rejected results are history. For a new rescan, explicitly select signed
-  Stable at assignment and record the exact target separately from the original
-  result. All unfinished work retains its assigned engine and its own locks
-  until completion, even if Stable advances. Use `{}` for known lock-free work.
-  Never inherit a parent binding or substitute a channel for a missing target.
+  and rejected results are history. Group rescans by `rescan_channel` too.
+  Explicit JSON null means static/security checks only, even if the candidate
+  carries a historical engine. Missing or unknown channels block review.
+  `"stable"` means the registry assigned the exact signed Stable target before
+  enqueueing. Retain that engine until completion, even if Stable advances.
+  Use `{}` for an API-only probe. Never infer locks from a parent release or
+  substitute a channel for a missing target. Unfinished uploads retain their
+  own assigned engine and lock bindings independently of rescan mode.
 - Active installations include the actual selected `engine` (`commit` and
   `manifestDigest`) and nonempty selected `bases`. Inventory these separately;
   neither release visibility nor an elapsed scan date establishes installation.

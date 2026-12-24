@@ -8,23 +8,21 @@ Use the authenticated entry point for a read-only report:
 uv run --locked python signed_retention.py --scope engine --dry-run --old-naming --output retention-report.json
 ```
 
-Review its authenticated channel selections, consumer pins, complete inventory,
-candidates and byte counts before changing deletion configuration. Register new
-release-backed consumers with retention before relying on a publication.
-Enable `engineDeletionEnabled` only after comparing the current listing with
-every current consumer pin. Tools deletion remains disabled until
-[the tools issue](https://github.com/Kosinkadink/comfy-vibe-station/issues/633)
-has its own recorded approval and dry-run listing; do not reuse engine/base
-approval. Application requires both recorded approval and a posted dry-run
-listing in `retention.json`.
+Before external adoption, keep the signed Stable and Nightly targets, active
+`Dinkster/feature/node-declaration` bases, Desktop tools and pending releases.
+Register additional active builds in `consumer-pins.json` under `inFlightMirrors`
+by consumer name with `scope` (`engine`, `tools` or `base`) and the publication's
+`identity` (`sha256:` plus 64 lowercase hex digits). Remove the pin when the
+build retires or a channel takes over. Revisit rollback windows before onboarding
+external users. GitHub-only pack locks and historical test references do not
+require R2 copies.
 
-The `release-retention` workflow artifact carries the report. Engine pruning
-runs in the engine workflow and base pruning here; there is no independent
-archive-count or GitHub-only pruner. Git source and Actions artifact pins are
-outside this policy. `consumer-pins.json` is the public producer-read reference
-for private consumers; registry artifact locks have no engine/base release
-dependency. See `retention.py`, `signed_retention.py` and
-`tests/test_retention.py` for selection and retry safeguards.
+The `release-retention` artifact is a mirror-only report. It cannot authorize
+the combined GitHub and bucket pruner. Recheck active builds and shared dev
+hashes against a fresh inventory before reviewing an exact object list. Under
+the publication lock, conditionally update and read back the affected indexes,
+then recheck each object's identity immediately before removing it. Preserve
+GitHub releases, tags and base ordering metadata. Stop on drift or a lost lock.
 
 ## Exceptional deletion approvals
 

@@ -2,7 +2,7 @@ name: Base bundles
 on:
   push:
     branches: [main, base-bundles-552, tar-zstd-base-552, recover-missing-base-mirrors-552, windows-sqlite-runtime-570, mac-arm64-575]
-    paths: [variants.toml, bundles.py, windows_sqlite.py, publication.py, retention.py, signed_retention.py, retention.json, pyproject.toml, uv.lock, .github/workflows/bases.yml]
+    paths: [variants.toml, bundles.py, windows_sqlite.py, publication.py, pyproject.toml, uv.lock]
 permissions:
   contents: read
 concurrency:

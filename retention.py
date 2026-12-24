@@ -77,12 +77,17 @@ def engine_release(url: str) -> str | None:
     return match[1]
 
 
-def consumer_pins() -> dict:
+def consumer_pins(*, mirror_only: bool = False) -> dict:
     """Read current public consumer inputs, never a cached last-good pin set."""
     sources = {}
 
     def source(repository: str, path: str) -> bytes:
-        endpoint = f"repos/Kosinkadink/{repository}/contents/{path}?ref=main"
+        ref = (
+            "feature/node-declaration"
+            if mirror_only and repository == "Dinkster"
+            else "main"
+        )
+        endpoint = f"repos/Kosinkadink/{repository}/contents/{path}?ref={ref}"
         data = subprocess.check_output(
             ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", endpoint],
             timeout=60,
@@ -176,6 +181,25 @@ def consumer_pins() -> dict:
                 "identity": "sha256:" + identity,
             }
         )
+    # Nodes and published pack locks fetch GitHub assets, not their R2 copies.
+    if mirror_only:
+        for name, ref in registered.get("inFlightMirrors", {}).items():
+            scope = ref["scope"]
+            if scope not in ("base", "engine", "tools") or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", ref["identity"]
+            ):
+                raise ValueError(f"Invalid in-flight mirror pin: {name}")
+            pins.append(
+                {
+                    "consumer": name,
+                    "repository": "Kosinkadink/Dinkster-Environments"
+                    if scope == "base"
+                    else "Kosinkadink/Dinkster",
+                    "scope": scope,
+                    "identity": ref["identity"],
+                }
+            )
+        return {"sources": sources, "pins": pins, "nonReleaseConsumers": non_release}
     project = tomllib.loads(source("dinkster-nodes", "pyproject.toml").decode())
     for package in (
         "dinkster",
@@ -398,9 +422,10 @@ def select_publications(
     verified_aliases: frozenset[str] = frozenset(),
     pinned_paths: frozenset[str] = frozenset(),
     old_naming: bool = False,
+    mirror_only: bool = False,
     now: datetime | None = None,
 ) -> dict:
-    """Keep channel paths, stable engines and base predecessors for seven days."""
+    """Protect channels, pins and pending releases before applying history limits."""
     now = now or datetime.now(UTC)
     if type(engine_count) is not int or engine_count < 0:
         raise ValueError("engineMainReleases must be a nonnegative integer")
@@ -445,7 +470,8 @@ def select_publications(
         raise ValueError("No channels found; refusing retention")
     engines = [entry for entry in entries if entry["variant"] is None]
     keep.update(entry["path"] for entry in entries if not entry["complete"])
-    keep.update(entry["path"] for entry in engines if entry["tag"].startswith("v"))
+    if not mirror_only:
+        keep.update(entry["path"] for entry in engines if entry["tag"].startswith("v"))
     pointed_variants = {entry["variant"] for entry in pointed}
     keep.update(
         entry["path"]
@@ -1047,8 +1073,14 @@ def pending_journal(client, bucket: str, scope: str) -> dict | None:
 
 
 def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict:
-    consumers = consumer_pins()
+    mirror_only = policy.get("mirrorOnly", False)
+    consumers = consumer_pins(mirror_only=True) if mirror_only else consumer_pins()
     objects, metadata = inventory(client, bucket)
+    if mirror_only and {k for k in metadata if k.startswith("channels/")} != {
+        "channels/stable.json",
+        "channels/nightly.json",
+    }:
+        raise ValueError("Mirror retention requires both Stable and Nightly")
     releases = {
         repo: github_releases(repo)
         for repo in ("Kosinkadink/Dinkster", "Kosinkadink/Dinkster-Environments")
@@ -1162,6 +1194,7 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
         if unresolved
         else frozenset(pinned),
         old_naming=old_naming,
+        mirror_only=mirror_only,
     )
     tools = [entry for entry in entries if entry["scope"] == "tools"]
     tools_selection = select_tools_publications(
@@ -1174,7 +1207,7 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
     )
     keep = set(selection["keep"]) | set(tools_selection["keep"])
     release_only = []
-    if old_naming and not unresolved:
+    if old_naming and not unresolved and not mirror_only:
         from bundles import IDENTITY_FIELDS, canonical, manifest_id
 
         repository = "Kosinkadink/Dinkster-Environments"
@@ -1335,6 +1368,7 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
     keep.update(incomplete_paths)
     return {
         "mode": "dry-run",
+        "mirrorOnly": mirror_only,
         "oldNaming": old_naming,
         "consumerPins": consumers,
         "consumerProtection": [
@@ -1440,6 +1474,8 @@ def read_optional(client, bucket: str, key: str) -> dict | None:
 
 def apply(client, bucket: str, policy: dict, scope: str, report: dict) -> None:
     """Resume a durable directory plan across partial GitHub or bucket failures."""
+    if policy.get("mirrorOnly") or report.get("mirrorOnly"):
+        raise ValueError("Mirror reports cannot authorize GitHub or bucket deletion")
     if report["unresolvedConsumerPins"]:
         raise ValueError("Unresolved consumer pins; refusing retention")
     if scope == "engine" and policy.get("engineDeletionEnabled") is not True:

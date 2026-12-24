@@ -371,6 +371,39 @@ def test_markers_select_target_not_build_host(config: dict, lock: dict) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("variant", "machine", "tag"),
+    [
+        ("linux-arm64-cpu", "aarch64", "manylinux_2_28_aarch64"),
+        ("linux-arm64-nvidia", "aarch64", "manylinux_2_28_aarch64"),
+        ("win-arm64-nvidia", "ARM64", "win_arm64"),
+    ],
+)
+def test_native_base_rejects_x64_wheels(config, variant, machine, tag):
+    row = config["variants"][variant]
+    pins = config["base"] | row.get("base", {})
+    packages = []
+    for name in pins["packages"]:
+        index = (
+            row["torch-index"]
+            if name.startswith("torch")
+            else "https://pypi.org/simple"
+        )
+        item = package(
+            name, pins[name], index, ["win_amd64", "manylinux_2_28_x86_64", tag]
+        )
+        item["resolution-markers"] = [f"platform_machine == '{machine}'"]
+        packages.append(item)
+    lock = {"package": packages}
+    manifest = plan(config, variant, lock, 11)
+    assert "-aarch64-" in manifest["interpreter"]["filename"]
+    assert all(w["filename"].endswith(f"-{tag}.whl") for w in manifest["wheels"])
+    assert base_unchanged(config, variant, lock, 11, manifest)
+    packages[0]["wheels"].pop()
+    with pytest.raises(ValueError, match="wheel"):
+        plan(config, variant, lock, 11)
+
+
 def test_macos_arm64_selects_locked_pypi_wheels_and_skips_unchanged(
     config: dict, lock: dict
 ) -> None:

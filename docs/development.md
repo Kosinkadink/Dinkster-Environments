@@ -11,6 +11,11 @@ uv run --locked python bundles.py build --manifest plan.json --output dist/linux
 uv run --locked python bundles.py verify --directory dist/linux-cpu
 ```
 
+For native qualification, use `linux-arm64-cpu`, `linux-arm64-nvidia` (DGX
+Spark, cu132) or `win-arm64-nvidia` (RTX Spark, cu135). These are build
+targets only, outside the publication matrix. Build Windows bundles from a
+separate native ARM64 interpreter so the target SQLite DLL is not in use.
+
 To reconstruct a tar+zstd base, use the saved `manifest.json` instead of
 `plan.json` in the build command. Keep the upstream interpreter and wheel
 artifacts available, and use an empty output directory. For incremental

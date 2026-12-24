@@ -1106,6 +1106,22 @@ def test_public_pin_sources_are_required_and_validated(
             retention.consumer_pins()
     else:
         result = retention.consumer_pins()
+        documents["Dinkster-Environments"]["inFlightMirrors"] = {
+            "next": {"scope": "tools", "identity": "sha256:" + "e" * 64}
+        }
+        mirrors = retention.consumer_pins(mirror_only=True)
+        assert mirrors["pins"] == result["pins"][:3] + [
+            {
+                "consumer": "next",
+                "repository": "Kosinkadink/Dinkster",
+                "scope": "tools",
+                "identity": "sha256:" + "e" * 64,
+            }
+        ]
+        assert (
+            "repos/Kosinkadink/Dinkster/contents/scripts/base_bundles.json"
+            "?ref=feature/node-declaration" in mirrors["sources"]
+        )
         assert {
             pin["tag"]
             for pin in result["pins"]
@@ -2388,6 +2404,27 @@ def signed_store(retention_store, monkeypatch):
             dict(payload, channel=channel), channel, key
         )
     return bucket, policy, paths, github, key
+
+
+def test_mirror_report_cannot_delete_github_history(retention_store, monkeypatch):
+    bucket, coupled, paths, github = retention_store
+    policy = json.loads((Path(__file__).parents[1] / "retention.json").read_bytes())
+    monkeypatch.setattr(retention, "consumer_pins", lambda **kw: {"pins": []})
+    payload = read_channel(bucket.data["channels/nightly.json"])
+    engine = payload["engine"]
+    engine["release"] = "sha256:" + paths[0].split("/")[1]
+    engine["locations"][0]["path"] = paths[0] + "/release-manifest.json"
+    for name in ("stable", "nightly"):
+        path = f"channels/{name}.json"
+        bucket.data[path] = channel_json(dict(payload, channel=name), name)
+    report = plan(bucket, "bucket", policy, old_naming=True)
+    assert [entry["path"] for entry in report["delete"]] == [paths[1]]
+    with pytest.raises(ValueError, match="Mirror reports"):
+        apply(bucket, "bucket", coupled, "engine", report)
+    assert github["release"] and bucket.writes == 0
+    del bucket.data["channels/stable.json"]
+    with pytest.raises(ValueError, match="both Stable and Nightly"):
+        plan(bucket, "bucket", policy)
 
 
 def test_signed_retention_plans_and_applies_authenticated_selection(signed_store):

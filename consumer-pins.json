@@ -1,6 +1,7 @@
 {
   "format": "dinkster.consumer-pins/1",
   "consumers": {},
+  "inFlightMirrors": {},
   "nonReleaseConsumers": {
     "dinkster-registry": {
       "repository": "Kosinkadink/dinkster-registry-service",

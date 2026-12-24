@@ -72,12 +72,15 @@ def main() -> None:
         "--config", type=Path, default=Path(__file__).with_name("retention.json")
     )
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--registry-inventory", type=Path)
     parser.add_argument("--scope", choices=("engine", "base", "tools"), default="base")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--old-naming", action="store_true")
     parser.add_argument("--command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     policy = json.loads(args.config.read_text(encoding="ascii"))
+    if args.registry_inventory:
+        policy["registryInventory"] = json.loads(args.registry_inventory.read_bytes())
     client, bucket = object_store(), os.environ["R2_BUCKET"]
     with retention.publication_lock(client, bucket):
         if args.command:

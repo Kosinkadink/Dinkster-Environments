@@ -383,6 +383,67 @@ def tools_channel_path(reference: object, public_base_url: str) -> str:
     return f"tools/{label}"
 
 
+def registry_pins(snapshot: dict) -> list[dict]:
+    """Only active releases can start rescans. Unfinished work keeps its own binding."""
+    if not snapshot["revision"] or snapshot.get("complete") is not True:
+        raise ValueError("Incomplete deployed registry inventory")
+    pins = []
+    for table, field, live, historical in (
+        (
+            "releases",
+            "state",
+            {"active", "pending_scan", "pending_review"},
+            {"blocked", "yanked", "quarantined", "rejected"},
+        ),
+        (
+            "candidates",
+            "status",
+            {"queued", "retrying", "scanning", "review", "promoting"},
+            {"accepted", "rejected"},
+        ),
+    ):
+        if not isinstance(snapshot[table], list):
+            raise ValueError(f"Missing registry {table}")
+        for row in snapshot[table]:
+            state = row[field]
+            if state in historical:
+                continue
+            if state not in live:
+                raise ValueError(f"Unknown registry {field}: {state}")
+            if table == "candidates" and row["kind"] not in ("upload", "rescan"):
+                raise ValueError("Unknown registry candidate kind")
+            kind = row["kind"] if table == "candidates" else "release"
+            consumer = f"registry/{kind}:{state}"
+            binding = row["scan_engine"]
+            bases = row["bases"]
+            if not isinstance(bases, dict):
+                raise ValueError(f"Invalid registry bases: {consumer}")
+            if binding is None:
+                if bases:
+                    raise ValueError(f"Unresolved implicit scan engine: {consumer}")
+                continue
+            if not re.fullmatch(r"[a-f0-9]{40}", binding["commit"]) or not re.fullmatch(
+                r"sha256:[a-f0-9]{64}", binding["manifestDigest"]
+            ):
+                raise ValueError(f"Invalid registry engine: {consumer}")
+            pins.append(
+                {
+                    "consumer": consumer,
+                    "scope": "engine",
+                    "repository": "Kosinkadink/Dinkster",
+                    "identity": binding["manifestDigest"],
+                    "commit": binding["commit"],
+                    "bases": bases,
+                }
+            )
+            for variant, identity in bases.items():
+                if not re.fullmatch(
+                    r"[a-z0-9]+(?:-[a-z0-9]+)*", variant
+                ) or not re.fullmatch(r"sha256:[a-f0-9]{64}", identity):
+                    raise ValueError(f"Invalid registry base: {consumer}")
+    return pins
+
+
 def indexed_dependencies(
     pins: list[dict], metadata: dict[str, bytes], releases: list[dict]
 ) -> list[dict]:
@@ -395,7 +456,9 @@ def indexed_dependencies(
         matches = []
         for row in json.loads(metadata["engine/index.json"]):
             if tag is None:
-                if pin["identity"] == "sha256:" + row["sha256"]:
+                if pin["identity"] == "sha256:" + row["sha256"] and (
+                    "commit" not in pin or pin["commit"] == row["commit"]
+                ):
                     matches.append(row)
                 continue
             label = row.get("label")
@@ -434,10 +497,15 @@ def indexed_dependencies(
                 for a in artifacts
             ):
                 raise ValueError(f"GitHub assets differ from indexed engine: {tag}")
-        if not engine["dependencies"]:
-            raise ValueError(f"Missing dependency bases: {target}")
-        for variant, dependency in engine["dependencies"].items():
-            identity = dependency["base"]
+        # A registry rescan can stage just the API. Locked probes use the
+        # recorded bindings, not every base supported by the engine.
+        if "bases" in pin:
+            dependencies = pin["bases"]
+        else:
+            dependencies = {k: v["base"] for k, v in engine["dependencies"].items()}
+            if not dependencies:
+                raise ValueError(f"Missing dependency bases: {target}")
+        for variant, identity in dependencies.items():
             index = json.loads(metadata[f"base/{variant}/index.json"])
             rows = [r for r in index if r["id"] == identity]
             selected = [r for r in rows if r.get("label") is not None] or rows
@@ -1289,11 +1357,25 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
         if key.startswith("channels/")
     ]
     pins = consumers["pins"]
+    registry = policy.get("registryInventory")
+    registry_summary = None
     if mirror_only:
+        if registry is not None:
+            pins = pins + registry_pins(registry)
+            registry_summary = {
+                "revision": registry["revision"],
+                "sha256": hashlib.sha256(
+                    json.dumps(registry, sort_keys=True).encode()
+                ).hexdigest(),
+            }
         pins = pins + indexed_dependencies(
             pins, metadata, releases["Kosinkadink/Dinkster"]
         )
     pinned, unresolved = pinned_publications(entries, pins)
+    if mirror_only and registry is None:
+        unresolved.append(
+            {"consumer": "registry", "reason": "Missing deployed binding inventory"}
+        )
     selection = select_publications(
         [entry for entry in entries if entry["scope"] != "tools"],
         channels,
@@ -1481,6 +1563,7 @@ def plan(client, bucket: str, policy: dict, *, old_naming: bool = False) -> dict
         "mirrorOnly": mirror_only,
         "oldNaming": old_naming,
         "consumerPins": consumers,
+        "registryInventory": registry_summary,
         "consumerProtection": [
             {**pin, "paths": sorted(pinned_publications(entries, [pin])[0])}
             for pin in pins

@@ -20,10 +20,27 @@ the engine tag through the mirror index before fetching GitHub assets. Retain
 the indexed manifest and its selected bases even after the channel advances.
 
 Before cleanup, run both resolvers against the proposed remaining indexes for
-active PRs too. Check registry admission and rescan bindings by exact engine
-commit, manifest digest and base IDs. Register outstanding inputs above; stop
-if the active binding inventory is unavailable or a lookup fails. Direct lock
-downloads that never consult mirror metadata need no R2 copy.
+active PRs too. Direct lock downloads that never consult mirror metadata need
+no R2 copy.
+
+Pass `--registry-inventory FILE` with a fresh, complete read-only export from
+the registry operator. Keep the file local. The public pack list omits stored
+scan engines and unfinished work. Without the export the mirror report blocks
+all deletion candidates. Compare the report's revision and inventory digest
+with a fresh snapshot under the publication lock. Stop on drift or missing
+coverage. The lock does not serialize registry submissions.
+
+The JSON object contains the deployed `revision`, `complete: true`, and arrays
+`releases` and `candidates`. Group identical bindings. Each release has `state`;
+each candidate has `kind` and `status`. Include `scan_engine` (null or the
+stored `commit` and `manifestDigest`) and `bases` (variant to `baseId`, empty
+for no locks). Exclude credentials, customer data and object keys.
+
+Every active version can be rescanned, not just the newest. Pending releases
+and unfinished uploads or rescans retain their own bindings. Do not infer a
+rescan's locks from its parent. Terminal candidates and inactive release
+history alone do not pin mirrors. A locked probe without an explicit engine
+requires a separate resolution check and blocks this report.
 
 The `release-retention` artifact is a mirror-only report. It cannot authorize
 the combined GitHub and bucket pruner. Recheck active builds and shared dev

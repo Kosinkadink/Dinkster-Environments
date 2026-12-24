@@ -2424,13 +2424,32 @@ def signed_store(retention_store, monkeypatch):
     return bucket, policy, paths, github, key
 
 
-@pytest.mark.parametrize("damage", [None, "missing", "duplicate", "asset", "base"])
-def test_pack_github_pin_needs_indexed_engine_and_older_base(
-    base_retention_store, monkeypatch, damage
+@pytest.fixture
+def registry_inventory():
+    return {"revision": "a" * 40, "complete": True, "releases": [], "candidates": []}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        None,
+        "missing",
+        "duplicate",
+        "asset",
+        "base",
+        "registry",
+        "commit",
+        "lock",
+        "implicit",
+    ],
+)
+def test_pack_and_registry_consumers_need_indexed_engine_and_older_base(
+    base_retention_store, monkeypatch, damage, registry_inventory
 ):
     bucket, _, paths, alias, releases, _ = base_retention_store
     policy = json.loads((Path(__file__).parents[1] / "retention.json").read_bytes())
     policy["verifiedAliasPaths"] = [alias]
+    policy["registryInventory"] = registry_inventory
     channel = read_channel(bucket.data["channels/nightly.json"])
     bucket.data["channels/stable.json"] = channel_json(
         dict(channel, channel="stable"), "stable"
@@ -2490,10 +2509,37 @@ def test_pack_github_pin_needs_indexed_engine_and_older_base(
             "wheel": wheel,
         }
     ]
+    if damage in ("registry", "commit", "lock", "implicit"):
+        pins = []
+        binding = {
+            "commit": "d" * 40 if damage == "commit" else engine["commit"],
+            "manifestDigest": "sha256:" + digest,
+        }
+        registry_inventory["releases"] = [
+            {"state": "active", "scan_engine": binding, "bases": {}},
+            {"state": "yanked", "scan_engine": None, "bases": {"linux-cpu": identity}},
+        ]
+        registry_inventory["candidates"] = [
+            {
+                "kind": "rescan",
+                "status": "retrying",
+                "scan_engine": None if damage == "implicit" else binding,
+                "bases": {
+                    "linux-cpu": "sha256:" + "f" * 64 if damage == "lock" else identity
+                },
+            },
+            {
+                "kind": "upload",
+                "status": "accepted",
+                "scan_engine": None,
+                "bases": {"linux-cpu": identity},
+            },
+        ]
     monkeypatch.setattr(retention, "consumer_pins", lambda **kw: {"pins": pins})
-    if damage:
+    if damage not in (None, "registry"):
         with pytest.raises(
-            ValueError, match="engine index row|GitHub assets|indexed base"
+            ValueError,
+            match="engine index row|GitHub assets|indexed base|implicit scan engine",
         ):
             plan(bucket, "bucket", policy)
     else:
@@ -2501,10 +2547,20 @@ def test_pack_github_pin_needs_indexed_engine_and_older_base(
         assert not report["unresolvedConsumerPins"]
         assert {path, paths[0]} <= set(report["keep"])
         assert paths[1] not in report["keep"]
+        if damage == "registry":
+            assert [
+                (p["consumer"], p["paths"]) for p in report["consumerProtection"]
+            ] == [
+                ("registry/release:active", [path]),
+                ("registry/rescan:retrying", [path]),
+                ("registry/rescan:retrying", [paths[0]]),
+            ]
     assert bucket.writes == 0
 
 
-def test_mirror_report_cannot_delete_github_history(retention_store, monkeypatch):
+def test_mirror_report_cannot_delete_github_history(
+    retention_store, monkeypatch, registry_inventory
+):
     bucket, coupled, paths, github = retention_store
     policy = json.loads((Path(__file__).parents[1] / "retention.json").read_bytes())
     monkeypatch.setattr(retention, "consumer_pins", lambda **kw: {"pins": []})
@@ -2515,6 +2571,10 @@ def test_mirror_report_cannot_delete_github_history(retention_store, monkeypatch
     for name in ("stable", "nightly"):
         path = f"channels/{name}.json"
         bucket.data[path] = channel_json(dict(payload, channel=name), name)
+    blocked = plan(bucket, "bucket", policy, old_naming=True)
+    assert blocked["unresolvedConsumerPins"][0]["consumer"] == "registry"
+    assert not blocked["delete"]
+    policy["registryInventory"] = registry_inventory
     report = plan(bucket, "bucket", policy, old_naming=True)
     assert [entry["path"] for entry in report["delete"]] == [paths[1]]
     with pytest.raises(ValueError, match="Mirror reports"):

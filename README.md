@@ -1,11 +1,15 @@
 # Dinkster-Environments
 
-Content-addressed Python base bundles for Dinkster hardware variants. Engine
-releases and environment installation belong to Dinkster, not this repository.
+This repository builds and verifies Python base bundles for Dinkster hardware
+variants. Each bundle is identified by its content hash. To install or update
+Dinkster, follow the [Dinkster guide](https://github.com/Kosinkadink/Dinkster).
+You do not need to build a base or clone this repository to run the app.
 
 ## Run locally
 
-Install uv 0.11.29, then from this repository:
+For contributors, the project requires Python 3.12 or newer. CI uses Python
+3.12 and uv 0.11.29. From the repository root, sync the locked development
+environment, inspect the bundle commands and run a mocked cleanup test:
 
 ```sh
 uv sync --locked

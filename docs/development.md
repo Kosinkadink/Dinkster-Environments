@@ -6,9 +6,21 @@ needed. From this repository, with that checkout at `../Dinkster`:
 
 ```sh
 uv sync --locked
-uv run --locked python bundles.py plan --source ../Dinkster --variant linux-cpu --output plan.json
-uv run --locked python bundles.py build --manifest plan.json --output dist/linux-cpu
-uv run --locked python bundles.py verify --directory dist/linux-cpu
+uv run --locked python bundles.py plan --source ../Dinkster --variant linux-nvidia --output plan.json
+```
+
+Stop if planning fails. In particular, `expected one locked torchvision,
+found 0` means the planner could not select a locked wheel for this target.
+This happens with the `linux-nvidia` example at the
+[pinned engine revision](https://github.com/Kosinkadink/Dinkster/commit/16846a9eedbab0dd21ca04960d7d6aa11857312f).
+Check the engine lock and target index together. Do not reuse a stale plan,
+substitute a test fixture or resolve new versions during the build.
+
+Only after a successful plan, build and verify in an empty output directory:
+
+```sh
+uv run --locked python bundles.py build --manifest plan.json --output dist/linux-nvidia
+uv run --locked python bundles.py verify --directory dist/linux-nvidia
 ```
 
 To reconstruct a tar+zstd base, use the saved `manifest.json` instead of

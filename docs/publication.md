@@ -11,12 +11,10 @@ from variant names.
 
 ## Hosted publication
 
-Landing build-input changes on main is the publication gate while the program
-is being established. No hosted workflow needs manual dispatch. Engine releases
-alone do not require a new base. Once the publication path is stable, the user
-intends to become the approval gate again: add a required reviewer to the
-`base-publication` repository environment. That enables approval without a code
-change. The environment initially has no protection rules.
+The [base workflow](../.github/workflows/bases.yml) runs on changes to the
+listed build inputs. Review those changes before merging to `main`, where
+publication uses the `base-publication` environment. An engine release alone
+does not require a new base.
 
 Configure these repository secrets:
 
